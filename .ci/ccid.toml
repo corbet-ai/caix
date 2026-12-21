@@ -1,0 +1,32 @@
+schema = 1
+project = "caix"
+
+[render]
+render_schema = 3
+
+[checks.caix-rust]
+kind = "commands"
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+commands = [
+  ["cargo", "fmt", "--all", "--", "--check"],
+  ["cargo", "test", "--locked", "--all-targets"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
+]
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["caix-rust"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+# The release of caix is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):
+# the static x86_64 Linux binary (caix-v<version>-x86_64-unknown-linux-musl), one [[program]], built only when a release is dispatched; promotion adds
+# SHA256SUMS. The tag is caix-v<version>.
+[checks.caix-release-build]
+kind = "commands"
+commands = [["bash", ".ci/caix-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
+[publish]

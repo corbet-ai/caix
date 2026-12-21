@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://corbet.ch/schemas/cai/border-translate.schema.json",
+  "title": "caix border render output (implied)",
+  "type": "object",
+  "required": [
+    "harness",
+    "tier",
+    "brief_via",
+    "brief_sha256",
+    "rendered_brief"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "harness": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tier": {
+      "type": "string",
+      "minLength": 1
+    },
+    "brief_via": {
+      "type": "string",
+      "enum": [
+        "stdin",
+        "file-arg"
+      ]
+    },
+    "brief_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rendered_brief": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mcp_servers": {
+      "type": "object"
+    },
+    "protocol_warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
