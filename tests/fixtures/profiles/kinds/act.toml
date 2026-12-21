@@ -1,0 +1,12 @@
+kind = "act"
+default_tier = "fast"
+
+[[tiers]]
+id = "fast"
+
+[tiers.settings]
+
+[[tiers]]
+id = "standard"
+
+[tiers.settings]

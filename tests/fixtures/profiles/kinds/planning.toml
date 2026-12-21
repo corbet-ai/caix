@@ -1,0 +1,7 @@
+kind = "planning"
+default_tier = "frontier"
+
+[[tiers]]
+id = "frontier"
+
+[tiers.settings]

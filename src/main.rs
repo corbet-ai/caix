@@ -43,7 +43,10 @@ struct RenderArgs {
     /// The harness, as its card names it.
     #[arg(long)]
     harness: String,
-    /// The tier, recorded as given.
+    /// The kind of work, which has its own ladder of tiers.
+    #[arg(long)]
+    kind: String,
+    /// A tier of that ladder.
     #[arg(long)]
     tier: String,
     /// The brief; it is read and never written.
@@ -52,6 +55,9 @@ struct RenderArgs {
     /// The directory of `caih` harness cards.
     #[arg(long, value_name = "DIR")]
     cards_dir: PathBuf,
+    /// The directory of `caip` profiles (`order.toml`, `kinds/`).
+    #[arg(long, value_name = "DIR")]
+    profiles_dir: PathBuf,
     /// The `cait` tool registry; no tool servers without it.
     #[arg(long, value_name = "FILE")]
     tools: Option<PathBuf>,
@@ -114,13 +120,18 @@ fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
     // Only the outermost message: the causes below it can quote a file.
     let cards = cai_h::load_cards(&arguments.cards_dir)
         .map_err(|error| refused(format_args!("invalid cards: {error}")))?;
+    std::fs::read_dir(&arguments.profiles_dir)
+        .map_err(|_| unusable("cannot read the profiles directory"))?;
+    let profiles = caip::load_profiles(&arguments.profiles_dir)
+        .map_err(|error| refused(format_args!("invalid profiles: {error}")))?;
     let tools = arguments.tools.as_deref().map(registry).transpose()?;
     let order = Order {
         harness: &arguments.harness,
+        kind: &arguments.kind,
         tier: &arguments.tier,
         brief: &brief,
     };
-    let rendering = render(order, &cards, tools.as_ref()).map_err(refused)?;
+    let rendering = render(order, &cards, &profiles, tools.as_ref()).map_err(refused)?;
     for warning in rendering.protocol_warnings.iter().flatten() {
         eprintln!("caix: {warning}");
     }

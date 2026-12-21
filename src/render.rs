@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! One brief, rendered for one harness and tier.
 //!
-//! The harness card (`caih`) says how a brief reaches the harness, and `cait`
-//! renders the tool connections. The brief itself is handed on unchanged.
-//! Nothing here reads a file or the environment.
+//! The harness card (`caih`) says how a brief reaches the harness, the tier is
+//! one of the ladder `caip` declares for the kind of work, and `cait` renders
+//! the tool connections. The brief itself is handed on unchanged. Nothing here
+//! reads a file or the environment.
 
 use std::error::Error;
 use std::fmt;
 
 use cai_h::{BriefViaCard, HarnessCard};
+use caip::Profiles;
 use cait::registry::{Registry, ToolKind};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -20,7 +22,9 @@ use crate::border::{BorderError, BorderRender, BriefVia};
 pub struct Order<'a> {
     /// The harness, as its card names it.
     pub harness: &'a str,
-    /// The tier, recorded as given.
+    /// The kind of work, which has its own ladder of tiers.
+    pub kind: &'a str,
+    /// A tier of that ladder.
     pub tier: &'a str,
     /// The source brief.
     pub brief: &'a str,
@@ -37,6 +41,17 @@ pub enum RenderError {
     MixedLaunches(String),
     /// A launch takes the brief as an argument, which a brief never is.
     BriefAsArgument(String),
+    /// No ladder is declared for the kind of work.
+    UnknownKind(String),
+    /// The ladder of the kind has no such tier.
+    UnknownTier {
+        /// The kind of work.
+        kind: String,
+        /// The tier asked for.
+        tier: String,
+        /// The tiers the ladder has.
+        ladder: Vec<String>,
+    },
     /// `cait` could not render the registry.
     Tools,
     /// The result would not have the border shape.
@@ -55,6 +70,12 @@ impl fmt::Display for RenderError {
             Self::BriefAsArgument(launch) => write!(
                 f,
                 "launch {launch:?} takes the brief as an argument, which a brief never is"
+            ),
+            Self::UnknownKind(kind) => write!(f, "no ladder is declared for kind {kind:?}"),
+            Self::UnknownTier { kind, tier, ladder } => write!(
+                f,
+                "the ladder of kind {kind:?} has no tier {tier:?} (it has {})",
+                ladder.join(", ")
             ),
             Self::Tools => f.write_str("the tool registry cannot be rendered"),
             Self::Border(error) => error.fmt(f),
@@ -79,6 +100,23 @@ fn brief_via(card: &HarnessCard) -> Result<BriefVia, RenderError> {
         found = Some(via);
     }
     found.ok_or_else(|| RenderError::NoLaunch(card.harness.clone()))
+}
+
+/// Refuse a tier that is not on the ladder of the kind of work.
+fn on_the_ladder(order: Order<'_>, profiles: &Profiles) -> Result<(), RenderError> {
+    let tiers = &profiles
+        .kinds
+        .get(order.kind)
+        .ok_or_else(|| RenderError::UnknownKind(order.kind.to_owned()))?
+        .tiers;
+    if tiers.iter().any(|tier| tier.id == order.tier) {
+        return Ok(());
+    }
+    Err(RenderError::UnknownTier {
+        kind: order.kind.to_owned(),
+        tier: order.tier.to_owned(),
+        ladder: tiers.iter().map(|tier| tier.id.clone()).collect(),
+    })
 }
 
 /// The MCP servers of `registry` in `cait`'s rendering, noting in `warnings`
@@ -106,10 +144,12 @@ fn servers(
         .collect()
 }
 
-/// Render `order` against the loaded `cards` and, when given, a tool registry.
+/// Render `order` against the loaded `cards` and `profiles` and, when given, a
+/// tool registry.
 pub fn render(
     order: Order<'_>,
     cards: &[HarnessCard],
+    profiles: &Profiles,
     tools: Option<&Registry>,
 ) -> Result<BorderRender, RenderError> {
     let card = cards
@@ -117,6 +157,7 @@ pub fn render(
         .find(|card| card.harness == order.harness)
         .ok_or_else(|| RenderError::UnknownHarness(order.harness.to_owned()))?;
     let brief_via = brief_via(card)?;
+    on_the_ladder(order, profiles)?;
     let mut warnings = Vec::new();
     if card.review_only {
         warnings.push(format!("harness {}: declared review-only", card.harness));

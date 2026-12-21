@@ -20,7 +20,8 @@ Responses and streams are not translated; `caig` reads a provider's reply.
 
 ## Render
 
-    caix render --harness H --tier T --brief FILE --cards-dir DIR [--tools FILE] [--json]
+    caix render --harness H --kind K --tier T --brief FILE --cards-dir DIR
+        --profiles-dir DIR [--tools FILE] [--json]
 
 Without `--json` the brief is printed byte for byte, ready for the harness's
 standard input or brief file. With `--json` the whole rendering is printed:
@@ -28,13 +29,15 @@ standard input or brief file. With `--json` the whole rendering is printed:
 | field | where it comes from |
 |---|---|
 | `harness` | `--harness`, which a card in `--cards-dir` (`caih` harness cards) must declare |
-| `tier` | `--tier`, as given. It is **not checked**: the tier ladders of `caip` are per kind of work, and render takes no kind |
+| `tier` | `--tier`, which must be on the ladder that the `caip` profiles in `--profiles-dir` declare for the kind of work `--kind` |
 | `brief_via` | the card's launches, which must all take the brief on `stdin` or all as `file-arg` |
 | `rendered_brief`, `brief_sha256` | the brief, unchanged, and its SHA-256 |
 | `mcp_servers` | the MCP servers of the `cait` tool registry `--tools`, as `cait render` writes them; absent without `--tools` |
 | `protocol_warnings` | each tool left out (not an MCP server, or not reached over stdio), and a card declared review-only or rare; also on standard error |
 
-caix does not reword a brief for a harness or a tier. In `mcp_servers`, `env`
+caix does not reword a brief for a harness or a tier, and it does not apply the
+settings of a tier: a tier that declares no tools still gets the servers of
+`--tools`. In `mcp_servers`, `env`
 holds the names of environment variables as `cait` renders them, each mapped to
 itself: they are not values, and whoever starts the harness supplies those.
 
@@ -116,8 +119,9 @@ use caix::translate::{Source, Target, translate};
 let translation = translate(Source::Anthropic, Target::OpenAiCompat, document)?;
 
 let cards = cai_h::load_cards(cards_dir)?;
-let order = Order { harness: "claude", tier: "standard", brief: &brief };
-let rendering = render(order, &cards, Some(&registry))?;
+let profiles = caip::load_profiles(profiles_dir)?;
+let order = Order { harness: "claude", kind: "act", tier: "standard", brief: &brief };
+let rendering = render(order, &cards, &profiles, Some(&registry))?;
 ```
 
 ## Build and checks

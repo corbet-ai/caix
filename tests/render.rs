@@ -35,9 +35,11 @@ fn caix(arguments: &[(&str, &str)], flags: &[&str]) -> Output {
 fn arguments<'a>(changes: &[(&'a str, &'a str)]) -> Vec<(&'a str, String)> {
     let mut arguments = vec![
         ("--harness", "claude".to_owned()),
+        ("--kind", "act".to_owned()),
         ("--tier", "standard".to_owned()),
         ("--brief", fixture("brief.md")),
         ("--cards-dir", fixture("cards")),
+        ("--profiles-dir", fixture("profiles")),
         ("--tools", fixture("tools.toml")),
     ];
     for (name, value) in changes {
@@ -102,9 +104,11 @@ fn the_card_says_how_the_brief_arrives_and_no_registry_means_no_servers() {
     let output = caix(
         &[
             ("--harness", "agy"),
+            ("--kind", "act"),
             ("--tier", "fast"),
             ("--brief", &fixture("brief.md")),
             ("--cards-dir", &fixture("cards")),
+            ("--profiles-dir", &fixture("profiles")),
         ],
         &["--json"],
     );
@@ -135,15 +139,17 @@ fn without_json_the_brief_alone_is_printed_byte_for_byte() {
 fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
     let cards = cai_h::load_cards(Path::new(&fixture("cards"))).unwrap();
     let claude = cards.iter().find(|card| card.harness == "claude").unwrap();
+    let profiles = caip::load_profiles(Path::new(&fixture("profiles"))).unwrap();
     let order = Order {
         harness: "claude",
+        kind: "act",
         tier: "standard",
         brief: "b",
     };
     let refusal = |change: &dyn Fn(&mut cai_h::HarnessCard)| {
         let mut card = claude.clone();
         change(&mut card);
-        render(order, &[card], None).unwrap_err()
+        render(order, &[card], &profiles, None).unwrap_err()
     };
 
     assert_eq!(
@@ -165,6 +171,40 @@ fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
 }
 
 #[test]
+fn a_tier_is_one_of_the_ladder_of_its_kind() {
+    let refusal = |changes: &[(&str, &str)]| {
+        let output = run(&arguments(changes), &["--json"]);
+        assert_eq!(output.status.code(), Some(1), "{changes:?} {output:?}");
+        assert_eq!(output.stdout, b"", "{changes:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    // `frontier` is a tier of another kind's ladder.
+    assert_eq!(
+        refusal(&[("--tier", "frontier")]),
+        "caix: the ladder of kind \"act\" has no tier \"frontier\" (it has fast, standard)\n"
+    );
+    assert_eq!(
+        refusal(&[("--kind", "nothing")]),
+        "caix: no ladder is declared for kind \"nothing\"\n"
+    );
+    let other = run(
+        &arguments(&[("--kind", "planning"), ("--tier", "frontier")]),
+        &["--json"],
+    );
+    assert_eq!(rendering(&other).tier, "frontier");
+
+    // Without a kind there is nothing to check a tier against.
+    for name in ["--kind", "--profiles-dir"] {
+        let mut without = arguments(&[]);
+        without.retain(|(known, _)| *known != name);
+        let output = run(&without, &["--json"]);
+        assert_eq!(output.status.code(), Some(2), "{name} {output:?}");
+        assert_eq!(output.stdout, b"", "{name}");
+    }
+}
+
+#[test]
 fn what_is_invalid_exits_one_without_quoting_it() {
     // Assembled here so that no key-shaped literal stands in the source.
     let secret = ["sk", "live", "0123456789abcdef"].join("-");
@@ -180,12 +220,17 @@ fn what_is_invalid_exits_one_without_quoting_it() {
         format!("harness = {secret}\n").as_bytes(),
     );
     let bad_cards = card.parent().unwrap().to_str().unwrap().to_owned();
+    let order = scratch(
+        "badprofiles/order.toml",
+        format!("account_order = {secret}\n").as_bytes(),
+    );
+    let bad_profiles = order.parent().unwrap().to_str().unwrap().to_owned();
     let empty = scratch("empty.md", b"");
     let binary = scratch("binary.md", &[0xff, 0xfe]);
 
     for (change, told) in [
         (("--harness", "nobody"), "no card declares harness"),
-        (("--tier", ""), "invalid border render: tier"),
+        (("--tier", ""), "has no tier"),
         (("--brief", empty.to_str().unwrap()), "rendered_brief"),
         (("--brief", binary.to_str().unwrap()), "expected UTF-8"),
         (
@@ -193,6 +238,10 @@ fn what_is_invalid_exits_one_without_quoting_it() {
             "invalid tool registry: secret-shaped",
         ),
         (("--cards-dir", bad_cards.as_str()), "invalid cards: parse"),
+        (
+            ("--profiles-dir", bad_profiles.as_str()),
+            "invalid profiles: parse",
+        ),
     ] {
         let output = run(&arguments(&[change]), &["--json"]);
 
@@ -206,7 +255,7 @@ fn what_is_invalid_exits_one_without_quoting_it() {
 
 #[test]
 fn what_cannot_be_read_and_wrong_usage_exit_two() {
-    for name in ["--brief", "--cards-dir", "--tools"] {
+    for name in ["--brief", "--cards-dir", "--profiles-dir", "--tools"] {
         let output = run(&arguments(&[(name, "/nonexistent/x")]), &[]);
 
         assert_eq!(output.status.code(), Some(2), "{name} {output:?}");
