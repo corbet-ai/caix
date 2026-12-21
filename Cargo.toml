@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 # Harness cards: how a brief reaches a harness.
-caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "10c6489c09e83e1d13326fe8fddb6b8b172649b1" }
+caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "3b695ad00710a8bff4f445ff4f7e3bb95b90cf07" }
 # Profiles: the ladder of tiers of each kind of work.
 caip = { git = "https://git.corbet.ch/corbet-ai/caip.git", rev = "f1ab1d198a8189b3ff470a8849f4c0804d042485" }
 # The request and tool types a translation produces. caix sends nothing itself.

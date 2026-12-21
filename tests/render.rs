@@ -137,6 +137,73 @@ fn without_json_the_brief_alone_is_printed_byte_for_byte() {
     );
 }
 
+/// A directory of the test cards, with `change` made to the text of one.
+fn cards_with(directory: &str, changed: &str, change: impl Fn(String) -> String) -> String {
+    let mut written = PathBuf::new();
+    for name in ["agy", "claude", "codex"] {
+        let mut text = std::fs::read_to_string(fixture(&format!("cards/{name}.toml"))).unwrap();
+        if name == changed {
+            text = change(text);
+        }
+        written = scratch(&format!("{directory}/{name}.toml"), text.as_bytes());
+    }
+    written.parent().unwrap().to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_field_added_to_the_card_is_passed_over_and_named() {
+    let cards = cards_with("added", "claude", |text| {
+        let launch = "brief_via = \"stdin\"\n";
+        assert!(text.contains(launch));
+        let text = text.replace(launch, &format!("{launch}new_in_a_launch = true\n"));
+        format!("schema = \"1.7\"\nnew_at_the_top = 1\n{text}")
+    });
+    let output = run(&arguments(&[("--cards-dir", &cards)]), &["--json"]);
+    let told = String::from_utf8(output.stderr.clone()).unwrap();
+    let render = rendering(&output);
+
+    assert_eq!(render.brief_via, BriefVia::Stdin);
+    let warnings = render.protocol_warnings.unwrap();
+    for field in ["new_at_the_top", "launches.0.new_in_a_launch"] {
+        let notice = format!("harness claude: card field {field} is unknown here and passed over");
+        assert_eq!(
+            warnings.iter().filter(|line| **line == notice).count(),
+            1,
+            "{warnings:?}"
+        );
+        assert!(told.contains(&format!("caix: {notice}\n")), "{told}");
+    }
+}
+
+#[test]
+fn no_other_card_can_stop_a_rendering() {
+    let cards = cards_with("other", "codex", |_| "not a card [".to_owned());
+    let output = run(&arguments(&[("--cards-dir", &cards)]), &["--json"]);
+
+    rendering(&output);
+    let output = run(
+        &arguments(&[("--cards-dir", &cards), ("--harness", "codex")]),
+        &["--json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+#[test]
+fn a_card_of_another_major_schema_is_refused_by_its_schema() {
+    let cards = cards_with("major", "claude", |text| {
+        format!("schema = \"2.0\"\n{text}")
+    });
+    let output = run(&arguments(&[("--cards-dir", &cards)]), &["--json"]);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stdout, b"");
+    let told = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        told.ends_with("claude.toml: card schema \"2.0\" is not one this version reads (1.x)\n"),
+        "{told}"
+    );
+}
+
 #[test]
 fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
     let cards = caih::load_cards(Path::new(&fixture("cards"))).unwrap();

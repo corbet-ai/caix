@@ -28,14 +28,20 @@ standard input or brief file. With `--json` the whole rendering is printed:
 
 | field | where it comes from |
 |---|---|
-| `harness` | `--harness`, which a card in `--cards-dir` (`caih` harness cards) must declare |
+| `harness` | `--harness`, whose card, `H.toml` in `--cards-dir` (`caih` harness cards), is the only card read |
 | `kind` | `--kind`, the kind of work |
 | `tier` | `--tier`, which must be on the ladder that the `caip` profiles in `--profiles-dir` declare for that kind |
 | `brief_via` | the card's launches, which must all take the brief on `stdin` or all as `file-arg` |
 | `rendered_brief`, `brief_sha256` | the brief, unchanged, and its SHA-256 |
 | `mcp_servers` | the MCP servers of the `cait` tool registry `--tools`, as `cait render` writes them; absent without `--tools` |
 | `requires_env` | by server, the names of the environment variables those servers need, as `cait render` names them; absent without `--tools` |
-| `protocol_warnings` | each tool left out (not an MCP server, or not reached over stdio), and a card declared review-only or rare; also on standard error |
+| `protocol_warnings` | each tool left out (not an MCP server, or not reached over stdio), a card declared review-only or rare, and each field of the card that is unknown here; also on standard error |
+
+A card names its schema as `schema = "major.minor"`; one that names none is
+`1.0`. A field added to cards is a smaller step: caix passes it over and names
+it. A changed meaning is a larger step: a card of another major version is
+refused, naming its schema. Starting a harness is stricter: the `caih` launcher
+starts nothing from a card with a field it does not know.
 
 caix does not reword a brief for a harness or a tier, and it does not apply the
 settings of a tier: a tier that declares no tools still gets the servers of
@@ -125,10 +131,10 @@ use caix::translate::{Source, Target, translate};
 
 let translation = translate(Source::Anthropic, Target::OpenAiCompat, document)?;
 
-let cards = caih::load_cards(cards_dir)?;
+let (card, added_fields) = caih::read_card(cards_dir, "claude")?;
 let profiles = caip::load_profiles(profiles_dir)?;
 let order = Order { harness: "claude", kind: "act", tier: "standard", brief: &brief };
-let rendering = render(order, &cards, &profiles, Some(&registry))?;
+let rendering = render(order, &[card], &profiles, Some(&registry))?;
 ```
 
 ## Build and checks

@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use caih::HarnessCard;
 use cait::registry::Registry;
 use caix::render::{Order, render};
 use caix::translate::{Source, Target, translate};
@@ -111,15 +112,40 @@ fn print(bytes: &[u8]) -> Result<(), Failure> {
         .map_err(|_| unusable("cannot write the result"))
 }
 
+/// The card of `harness` and the paths of its fields this version does not
+/// know; no card when the directory has none of that name. No other card is
+/// read, so none can stop the rendering.
+fn card(dir: &Path, harness: &str) -> Result<(Option<HarnessCard>, Vec<String>), Failure> {
+    let error = match caih::read_card(dir, harness) {
+        Ok((card, added)) => return Ok((Some(card), added)),
+        Err(error) => error,
+    };
+    let absent = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound)
+    });
+    if absent {
+        return Ok((None, Vec::new()));
+    }
+    // The outermost message alone, since a cause below it can quote the file.
+    // The one cause told is a schema of another major version, which quotes
+    // nothing but two numbers.
+    let schema = error
+        .chain()
+        .map(ToString::to_string)
+        .find(|cause| cause.starts_with("card schema ") && cause.ends_with("(1.x)"))
+        .map_or_else(String::new, |cause| format!(": {cause}"));
+    Err(refused(format_args!("invalid cards: {error}{schema}")))
+}
+
 fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
     let brief = std::fs::read(&arguments.brief).map_err(|_| unusable("cannot read the brief"))?;
     let brief =
         String::from_utf8(brief).map_err(|_| refused("invalid: brief: expected UTF-8 text"))?;
     std::fs::read_dir(&arguments.cards_dir)
         .map_err(|_| unusable("cannot read the cards directory"))?;
-    // Only the outermost message: the causes below it can quote a file.
-    let cards = caih::load_cards(&arguments.cards_dir)
-        .map_err(|error| refused(format_args!("invalid cards: {error}")))?;
+    let (card, added) = card(&arguments.cards_dir, &arguments.harness)?;
     std::fs::read_dir(&arguments.profiles_dir)
         .map_err(|_| unusable("cannot read the profiles directory"))?;
     let profiles = caip::load_profiles(&arguments.profiles_dir)
@@ -131,7 +157,18 @@ fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
         tier: &arguments.tier,
         brief: &brief,
     };
-    let rendering = render(order, &cards, &profiles, tools.as_ref()).map_err(refused)?;
+    let mut rendering =
+        render(order, card.as_slice(), &profiles, tools.as_ref()).map_err(refused)?;
+    if !added.is_empty() {
+        let harness = &arguments.harness;
+        let notices = added.iter().map(|field| {
+            format!("harness {harness}: card field {field} is unknown here and passed over")
+        });
+        rendering
+            .protocol_warnings
+            .get_or_insert_default()
+            .extend(notices);
+    }
     for warning in rendering.protocol_warnings.iter().flatten() {
         eprintln!("caix: {warning}");
     }
