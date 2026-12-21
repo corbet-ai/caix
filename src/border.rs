@@ -2,6 +2,7 @@
 //! `border-translate`: what `caix render` hands to a harness, in the shape of
 //! `schemas/border-translate.schema.json`.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -39,6 +40,10 @@ pub struct BorderRender {
     /// The tool servers rendered for the harness, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Map<String, Value>>,
+    /// The names of the environment variables each of those servers needs.
+    /// Whoever starts the harness sets them, and refuses when one is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_env: Option<BTreeMap<String, Vec<String>>>,
     /// What was left out, and limits the harness card declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_warnings: Option<Vec<String>>,
@@ -54,6 +59,7 @@ impl fmt::Debug for BorderRender {
             .field("brief_sha256", &self.brief_sha256)
             .field("rendered_brief_len", &self.rendered_brief.len())
             .field("mcp_servers", &self.mcp_servers.as_ref().map(Map::len))
+            .field("requires_env", &self.requires_env)
             .field("protocol_warnings", &self.protocol_warnings)
             .finish()
     }

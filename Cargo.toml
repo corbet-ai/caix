@@ -18,7 +18,7 @@ caip = { git = "https://git.corbet.ch/corbet-ai/caip.git", rev = "f1ab1d198a8189
 # The request and tool types a translation produces. caix sends nothing itself.
 caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "a4662466c3766b341004c5f688a03a70adef26c9" }
 # The tool registry and its `mcpServers` rendering.
-cait = { git = "https://git.corbet.ch/corbet-ai/cait.git", rev = "5c662c765d1b539e5d53a1af824147a6d1cd985e" }
+cait = { git = "https://git.corbet.ch/corbet-ai/cait.git", rev = "35969b50b9f484a2fd1854a242a152c2beab1359" }
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }
 # `arbitrary_precision`: a number goes through as written, as `caig` sends it.

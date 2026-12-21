@@ -79,11 +79,11 @@ fn a_brief_is_rendered_unchanged_with_the_tool_servers_of_the_registry() {
     assert_eq!(render.rendered_brief, source);
     assert_eq!(
         Value::Object(render.mcp_servers.unwrap()),
-        json!({"librarian": {
-            "command": "librarian",
-            "args": ["mcp"],
-            "env": {"LIBRARIAN_PROFILE": "LIBRARIAN_PROFILE"},
-        }})
+        json!({"librarian": {"command": "librarian", "args": ["mcp"]}})
+    );
+    assert_eq!(
+        serde_json::to_value(render.requires_env).unwrap(),
+        json!({"librarian": ["LIBRARIAN_PROFILE"]})
     );
     let warnings = [
         "left out shell: not an MCP server",
@@ -117,6 +117,7 @@ fn the_card_says_how_the_brief_arrives_and_no_registry_means_no_servers() {
 
     assert_eq!(render.brief_via, BriefVia::FileArg);
     assert_eq!(render.mcp_servers, None);
+    assert_eq!(render.requires_env, None);
     assert_eq!(render.protocol_warnings, None);
     assert_eq!(output.stderr, b"");
 }

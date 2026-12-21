@@ -178,7 +178,7 @@ dependencies = [
 [[package]]
 name = "cait"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-ai/cait.git?rev=5c662c765d1b539e5d53a1af824147a6d1cd985e#5c662c765d1b539e5d53a1af824147a6d1cd985e"
+source = "git+https://git.corbet.ch/corbet-ai/cait.git?rev=35969b50b9f484a2fd1854a242a152c2beab1359#35969b50b9f484a2fd1854a242a152c2beab1359"
 dependencies = [
  "anyhow",
  "clap",

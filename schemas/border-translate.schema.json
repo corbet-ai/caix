@@ -43,6 +43,16 @@
     "mcp_servers": {
       "type": "object"
     },
+    "requires_env": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        }
+      }
+    },
     "protocol_warnings": {
       "type": "array",
       "items": {

@@ -34,13 +34,14 @@ standard input or brief file. With `--json` the whole rendering is printed:
 | `brief_via` | the card's launches, which must all take the brief on `stdin` or all as `file-arg` |
 | `rendered_brief`, `brief_sha256` | the brief, unchanged, and its SHA-256 |
 | `mcp_servers` | the MCP servers of the `cait` tool registry `--tools`, as `cait render` writes them; absent without `--tools` |
+| `requires_env` | by server, the names of the environment variables those servers need, as `cait render` names them; absent without `--tools` |
 | `protocol_warnings` | each tool left out (not an MCP server, or not reached over stdio), and a card declared review-only or rare; also on standard error |
 
 caix does not reword a brief for a harness or a tier, and it does not apply the
 settings of a tier: a tier that declares no tools still gets the servers of
-`--tools`. In `mcp_servers`, `env`
-holds the names of environment variables as `cait` renders them, each mapped to
-itself: they are not values, and whoever starts the harness supplies those.
+`--tools`. caix reads no environment variable: whoever starts the harness sets
+each one in `requires_env`, and refuses when one is not set, by name and never
+with a value.
 
 ## Translate
 

@@ -66,6 +66,7 @@ fn the_types_match_the_schema() {
 
     let mut bare = valid();
     bare.mcp_servers = None;
+    bare.requires_env = None;
     bare.protocol_warnings = None;
     let bare = serde_json::to_value(bare).unwrap();
     let mut required: Vec<&str> = schema["required"]

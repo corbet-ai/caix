@@ -6,6 +6,7 @@
 //! the tool connections. The brief itself is handed on unchanged. Nothing here
 //! reads a file or the environment.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -112,12 +113,12 @@ fn on_the_ladder(order: Order<'_>, profiles: &Profiles) -> Result<(), RenderErro
     })
 }
 
+/// What `cait` renders of a registry: the servers, and the variables each needs.
+type Servers = (Map<String, Value>, BTreeMap<String, Vec<String>>);
+
 /// The MCP servers of `registry` in `cait`'s rendering, noting in `warnings`
 /// every declared tool that is left out.
-fn servers(
-    registry: &Registry,
-    warnings: &mut Vec<String>,
-) -> Result<Map<String, Value>, RenderError> {
+fn servers(registry: &Registry, warnings: &mut Vec<String>) -> Result<Servers, RenderError> {
     for tool in &registry.tools {
         if tool.kind != ToolKind::Mcp {
             warnings.push(format!("left out {}: not an MCP server", tool.id));
@@ -127,14 +128,23 @@ fn servers(
     let document = cait::cli::build_render_document(registry, Some(ToolKind::Mcp), &[], &mut notes)
         .map_err(|_| RenderError::Tools)?;
     warnings.extend(String::from_utf8_lossy(&notes).lines().map(str::to_owned));
-    document
+    let required = document
+        .requires_env
+        .into_iter()
+        .map(|(id, names)| {
+            let names = names.into_iter().map(str::to_owned).collect();
+            (id.to_owned(), names)
+        })
+        .collect();
+    let servers = document
         .mcp_servers
         .into_iter()
         .map(|(id, server)| {
             let server = serde_json::to_value(server).map_err(|_| RenderError::Tools)?;
             Ok((id.to_owned(), server))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((servers, required))
 }
 
 /// Render `order` against the loaded `cards` and `profiles` and, when given, a
@@ -158,9 +168,10 @@ pub fn render(
     if card.rare {
         warnings.push(format!("harness {}: declared rare", card.harness));
     }
-    let mcp_servers = tools
+    let (mcp_servers, requires_env) = tools
         .map(|registry| servers(registry, &mut warnings))
-        .transpose()?;
+        .transpose()?
+        .unzip();
     let render = BorderRender {
         harness: card.harness.clone(),
         kind: order.kind.to_owned(),
@@ -172,6 +183,7 @@ pub fn render(
             .collect(),
         rendered_brief: order.brief.to_owned(),
         mcp_servers,
+        requires_env,
         protocol_warnings: (!warnings.is_empty()).then_some(warnings),
     };
     render.check().map_err(RenderError::Border)?;
