@@ -5,6 +5,7 @@
   "type": "object",
   "required": [
     "harness",
+    "kind",
     "tier",
     "brief_via",
     "brief_sha256",
@@ -13,6 +14,10 @@
   "additionalProperties": false,
   "properties": {
     "harness": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
       "type": "string",
       "minLength": 1
     },

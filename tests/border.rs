@@ -31,6 +31,7 @@ fn the_invalid_example_is_refused() {
 fn each_rule_names_its_field() {
     for (field, value) in [
         ("harness", String::new()),
+        ("kind", String::new()),
         ("tier", String::new()),
         ("brief_sha256", "A".repeat(64)),
         ("brief_sha256", "a".repeat(63)),

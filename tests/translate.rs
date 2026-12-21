@@ -206,9 +206,9 @@ fn hints_are_dropped_and_said_so() {
     assert_eq!(
         notices,
         [
-            Notice::Dropped("$.system[0].cache_control".to_string()),
+            Notice::CacheMark("$.system[0].cache_control".to_string()),
             Notice::Dropped("$.metadata".to_string()),
-            Notice::Dropped("$.messages[0].content[0].cache_control".to_string()),
+            Notice::CacheMark("$.messages[0].content[0].cache_control".to_string()),
             Notice::DefaultLimit,
         ]
     );
@@ -635,7 +635,7 @@ fn a_text_after_a_tool_call_is_refused_where_it_would_move() {
 }
 
 #[test]
-fn instruction_blocks_with_different_markings_are_not_joined() {
+fn a_cache_mark_is_no_content_so_marked_blocks_are_joined_and_named() {
     let marked = |first: Value, second: Value| {
         json!({"model": "m", "max_tokens": 1,
             "system": [
@@ -645,31 +645,25 @@ fn instruction_blocks_with_different_markings_are_not_joined() {
             "messages": [{"role": "user", "content": "hi"}]})
     };
     let hint = json!({"type": "ephemeral"});
-    for document in [
-        marked(Value::Null, hint.clone()),
-        marked(hint.clone(), Value::Null),
-        marked(hint.clone(), json!({"type": "ephemeral", "ttl": "1h"})),
+    let mark = |index: usize| Notice::CacheMark(format!("$.system[{index}].cache_control"));
+    let joined = || Notice::Joined("$.system".to_string());
+    for (document, expected) in [
+        (marked(Value::Null, hint.clone()), vec![mark(1), joined()]),
+        (marked(hint.clone(), Value::Null), vec![mark(0), joined()]),
+        (
+            marked(hint.clone(), json!({"type": "ephemeral", "ttl": "1h"})),
+            vec![mark(0), mark(1), joined()],
+        ),
     ] {
-        let error = run(Source::Anthropic, Target::Anthropic, &document).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "unsupported: $.system[1].cache_control (differs between the blocks to be joined)"
-        );
+        for to in [Target::OpenAiCompat, Target::Anthropic] {
+            let (request, notices) = request(Source::Anthropic, to, &document);
+            assert_eq!(request.system.as_deref(), Some("a\n\nb"));
+            assert_eq!(notices, expected);
+        }
     }
-
-    let (joined, notices) = request(
-        Source::Anthropic,
-        Target::Anthropic,
-        &marked(hint.clone(), hint),
-    );
-    assert_eq!(joined.system.as_deref(), Some("a\n\nb"));
     assert_eq!(
-        notices,
-        [
-            Notice::Dropped("$.system[0].cache_control".to_string()),
-            Notice::Dropped("$.system[1].cache_control".to_string()),
-            Notice::Joined("$.system".to_string()),
-        ]
+        mark(1).to_string(),
+        "dropped: $.system[1].cache_control (a cache mark is not carried: the request may cost more)"
     );
 }
 

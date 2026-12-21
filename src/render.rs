@@ -163,6 +163,7 @@ pub fn render(
         .transpose()?;
     let render = BorderRender {
         harness: card.harness.clone(),
+        kind: order.kind.to_owned(),
         tier: order.tier.to_owned(),
         brief_via,
         brief_sha256: Sha256::digest(order.brief.as_bytes())

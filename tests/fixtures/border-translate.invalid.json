@@ -1,5 +1,6 @@
 {
   "harness": "agy",
+  "kind": "act",
   "tier": "standard",
   "brief_via": "arg",
   "brief_sha256": "short",

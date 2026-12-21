@@ -26,6 +26,8 @@ pub enum BriefVia {
 pub struct BorderRender {
     /// The harness the brief was rendered for.
     pub harness: String,
+    /// The kind of work whose ladder the tier was checked against.
+    pub kind: String,
     /// The tier the brief was rendered for.
     pub tier: String,
     /// How the brief reaches the harness.
@@ -46,6 +48,7 @@ impl fmt::Debug for BorderRender {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BorderRender")
             .field("harness", &self.harness)
+            .field("kind", &self.kind)
             .field("tier", &self.tier)
             .field("brief_via", &self.brief_via)
             .field("brief_sha256", &self.brief_sha256)
@@ -81,6 +84,9 @@ impl BorderRender {
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
         if self.harness.is_empty() {
             return Err(BorderError("harness"));
+        }
+        if self.kind.is_empty() {
+            return Err(BorderError("kind"));
         }
         if self.tier.is_empty() {
             return Err(BorderError("tier"));

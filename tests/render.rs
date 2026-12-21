@@ -72,6 +72,7 @@ fn a_brief_is_rendered_unchanged_with_the_tool_servers_of_the_registry() {
     let render = rendering(&output);
 
     assert_eq!(render.harness, "claude");
+    assert_eq!(render.kind, "act");
     assert_eq!(render.tier, "standard");
     assert_eq!(render.brief_via, BriefVia::Stdin);
     assert_eq!(render.brief_sha256, BRIEF_SHA256);
@@ -188,7 +189,11 @@ fn a_tier_is_one_of_the_ladder_of_its_kind() {
         &arguments(&[("--kind", "planning"), ("--tier", "frontier")]),
         &["--json"],
     );
-    assert_eq!(rendering(&other).tier, "frontier");
+    let other = rendering(&other);
+    assert_eq!(
+        (other.kind.as_str(), other.tier.as_str()),
+        ("planning", "frontier")
+    );
 
     // Without a kind there is nothing to check a tier against.
     for name in ["--kind", "--profiles-dir"] {

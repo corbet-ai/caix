@@ -119,6 +119,15 @@ impl Object {
         }
     }
 
+    /// Take the cache mark of this object, which is a hint about cost.
+    pub(super) fn uncached(&mut self, context: &mut Context) {
+        if self.take("cache_control").is_some() {
+            context
+                .notices
+                .push(Notice::CacheMark(self.at("cache_control")));
+        }
+    }
+
     /// Accept a field only while it says what would happen anyway.
     pub(super) fn only_default(
         &mut self,

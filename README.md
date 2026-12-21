@@ -29,7 +29,8 @@ standard input or brief file. With `--json` the whole rendering is printed:
 | field | where it comes from |
 |---|---|
 | `harness` | `--harness`, which a card in `--cards-dir` (`caih` harness cards) must declare |
-| `tier` | `--tier`, which must be on the ladder that the `caip` profiles in `--profiles-dir` declare for the kind of work `--kind` |
+| `kind` | `--kind`, the kind of work |
+| `tier` | `--tier`, which must be on the ladder that the `caip` profiles in `--profiles-dir` declare for that kind |
 | `brief_via` | the card's launches, which must all take the brief on `stdin` or all as `file-arg` |
 | `rendered_brief`, `brief_sha256` | the brief, unchanged, and its SHA-256 |
 | `mcp_servers` | the MCP servers of the `cait` tool registry `--tools`, as `cait render` writes them; absent without `--tools` |
@@ -68,12 +69,15 @@ refused. A `null` counts as absent.
 | Outcome | What |
 |---|---|
 | carried | model, instructions, text, base64 images, tool definitions, tool calls and their results, token limit, temperature, `stream` |
-| notice `dropped` | `cache_control`, `prompt_cache_key`, `metadata`, `user`, `safety_identifier`, a streamed call's `index`; MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
+| notice `dropped` | `cache_control` (each mark is named: the request may cost more), `prompt_cache_key`, `metadata`, `user`, `safety_identifier`, a streamed call's `index`; MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
 | notice `joined text blocks` | several instruction blocks or messages (`system` and `developer` alike), put into one string with a blank line (`\n\n`) between them |
 | accepted, saying nothing new | `tool_choice` auto, `parallel_tool_calls` true, `n` 1, `store` false, empty `stop`, `strict` false, disabled `thinking`, `is_error` false, `stream_options.include_usage`; from OpenAI also `top_p` 1, zero penalties, empty `logit_bias`, `logprobs` false, `response_format` text, empty `annotations`, empty call `arguments` (read as `{}`) |
 | refused | everything else, among it `top_p`, `top_k`, stop sequences, a forced or forbidden tool choice, thinking, a failed tool result (`is_error`), documents, audio, image addresses, server tools, strict schemas, response formats, an MCP list with a `nextCursor` |
 
-Most of the refusals are things `caig`'s request has no field for yet. Three more
+A cache mark says what a provider may keep, not what the model reads, so it never
+causes a refusal: instruction blocks are joined whether or not their marks agree.
+
+Most of the refusals are things `caig`'s request has no field for yet. Two more
 keep a document from changing on the way:
 
 - **A repeated key**, at any depth, also inside a call's `arguments`: only one of
@@ -81,9 +85,6 @@ keep a document from changing on the way:
 - **A number that would come out changed**, such as an integer beyond 64 bits, a
   fraction with more digits than a 64-bit float holds, or a temperature that does
   not fit single precision.
-- **Instruction blocks whose `cache_control` differs**, since one string bears one
-  marking. This includes the usual way of caching a prefix, a marking on its last
-  block only.
 
 The keys of every object come out sorted, those of tool schemas included.
 

@@ -1,5 +1,6 @@
 {
   "harness": "agy",
+  "kind": "act",
   "tier": "standard",
   "brief_via": "file-arg",
   "brief_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

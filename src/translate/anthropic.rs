@@ -28,7 +28,7 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
     top.only_default("thinking", |value| *value == json!({ "type": "disabled" }))?;
     top.only_default("stop_sequences", |value| *value == json!([]))?;
     top.discard("metadata", context);
-    top.discard("cache_control", context);
+    top.uncached(context);
 
     let path = top.at("messages");
     let mut messages = Vec::new();
@@ -65,26 +65,13 @@ fn choice_left_to_the_model(top: &mut Object) -> Result<(), Error> {
 
 fn system_blocks(value: Value, path: &str, context: &mut Context) -> Result<Option<String>, Error> {
     let mut texts = Vec::new();
-    let mut first_marking = None;
     for (value, block_path) in items(value, path)? {
         let mut block = Object::new(value, block_path)?;
         if block.string("type")? != "text" {
             return Err(Error::Unsupported(block.at("type")));
         }
         texts.push(block.string("text")?);
-        // One string can bear one marking only.
-        let marking = block.take("cache_control");
-        if *first_marking.get_or_insert_with(|| marking.clone()) != marking {
-            return Err(Error::Unsupported(format!(
-                "{} (differs between the blocks to be joined)",
-                block.at("cache_control")
-            )));
-        }
-        if marking.is_some() {
-            context
-                .notices
-                .push(Notice::Dropped(block.at("cache_control")));
-        }
+        block.uncached(context);
         block.finish()?;
     }
     if texts.len() > 1 {
@@ -101,7 +88,7 @@ pub(super) fn tool(mut tool: Object, context: &mut Context) -> Result<ToolDef, E
     let input_schema = tool
         .schema("input_schema")?
         .ok_or_else(|| invalid(tool.at("input_schema"), "a JSON schema object"))?;
-    tool.discard("cache_control", context);
+    tool.uncached(context);
     tool.finish()?;
     Ok(ToolDef {
         name,
@@ -271,7 +258,7 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Con
             }
         }
     };
-    block.discard("cache_control", context);
+    block.uncached(context);
     block.finish()?;
     Ok(part)
 }

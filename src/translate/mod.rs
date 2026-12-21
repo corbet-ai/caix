@@ -65,9 +65,12 @@ impl Payload {
 /// A change that does not alter what the model is asked, and is still told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    /// A field with no place in the result: a caching or display hint, or a
-    /// caller's label.
+    /// A field with no place in the result: a display hint or a caller's
+    /// label.
     Dropped(String),
+    /// A cache mark that is not carried. It tells the provider nothing about
+    /// what to say, only what it may keep, so the request may cost more.
+    CacheMark(String),
     /// Text blocks joined with a blank line, because `caig` holds the
     /// instructions as one string, or would send the blocks to this provider
     /// with nothing between them.
@@ -81,6 +84,10 @@ impl fmt::Display for Notice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Notice::Dropped(path) => write!(f, "dropped: {path}"),
+            Notice::CacheMark(path) => write!(
+                f,
+                "dropped: {path} (a cache mark is not carried: the request may cost more)"
+            ),
             Notice::Joined(path) => write!(f, "joined text blocks: {path}"),
             Notice::DefaultLimit => f.write_str("no token limit: caig sends 4096 to anthropic"),
         }
