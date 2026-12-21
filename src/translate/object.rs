@@ -61,8 +61,9 @@ impl Object {
         format!("{}.{field}", self.path)
     }
 
+    /// Whether `field` is there and says something.
     pub(super) fn holds(&self, field: &str) -> bool {
-        self.fields.contains_key(field)
+        self.fields.get(field).is_some_and(|value| !value.is_null())
     }
 
     pub(super) fn holds_only(&self, field: &str) -> bool {

@@ -44,8 +44,8 @@ refused. A `null` counts as absent.
 | Outcome | What |
 |---|---|
 | carried | model, instructions, text, base64 images, tool definitions, tool calls and their results, token limit, temperature, `stream` |
-| notice `dropped` | `cache_control`, `metadata`, `user`, a streamed call's `index`; MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
-| accepted, saying nothing new | `tool_choice` auto, `parallel_tool_calls` true, `n` 1, `store` false, empty `stop`, `strict` false, disabled `thinking`, `is_error` false, `stream_options.include_usage` |
+| notice `dropped` | `cache_control`, `prompt_cache_key`, `metadata`, `user`, `safety_identifier`, a streamed call's `index`; MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
+| accepted, saying nothing new | `tool_choice` auto, `parallel_tool_calls` true, `n` 1, `store` false, empty `stop`, `strict` false, disabled `thinking`, `is_error` false, `stream_options.include_usage`; from OpenAI also `top_p` 1, zero penalties, empty `logit_bias`, `logprobs` false, `response_format` text |
 | refused | everything else, among it `top_p`, `top_k`, stop sequences, a forced or forbidden tool choice, thinking, a failed tool result (`is_error`), documents, audio, image addresses, server tools, strict schemas, response formats, an MCP list with a `nextCursor` |
 
 Most of the refusals are things `caig`'s request has no field for yet.

@@ -30,8 +30,18 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
     top.only_default("n", |value| *value == json!(1))?;
     top.only_default("stop", |value| *value == json!([]))?;
     top.only_default("store", |value| *value == json!(false))?;
-    top.discard("user", context);
-    top.discard("metadata", context);
+    // Defaults that clients spell out.
+    top.only_default("top_p", |value| value.as_f64() == Some(1.0))?;
+    top.only_default("presence_penalty", |value| value.as_f64() == Some(0.0))?;
+    top.only_default("frequency_penalty", |value| value.as_f64() == Some(0.0))?;
+    top.only_default("logit_bias", |value| *value == json!({}))?;
+    top.only_default("logprobs", |value| *value == json!(false))?;
+    top.only_default("response_format", |value| {
+        *value == json!({ "type": "text" })
+    })?;
+    for label in ["user", "safety_identifier", "prompt_cache_key", "metadata"] {
+        top.discard(label, context);
+    }
 
     let path = top.at("messages");
     let mut system: Vec<String> = Vec::new();

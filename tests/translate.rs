@@ -429,6 +429,7 @@ fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
         json!({"result": {"tools": []}}),
         "invalid: $.tools",
     ));
+    cases.push((Mcp, to_openai, json!({"tools": null}), "invalid: $.tools"));
     cases.push((Mcp, to_openai, json!([]), "invalid: $"));
     cases
 }
@@ -444,6 +445,27 @@ fn what_would_be_lost_is_refused() {
             ),
         }
     }
+}
+
+#[test]
+fn defaults_that_clients_spell_out_say_nothing_new() {
+    let document = json!({"model": "m", "messages": [{"role": "user", "content": "hi"}],
+        "top_p": 1, "presence_penalty": 0, "frequency_penalty": 0.0, "logit_bias": {},
+        "logprobs": false, "response_format": {"type": "text"}, "n": 1, "store": false,
+        "stop": [], "tool_choice": "auto", "parallel_tool_calls": true, "seed": null,
+        "prompt_cache_key": "k", "safety_identifier": "s"});
+    let (request, notices) = request(Source::OpenAiCompat, Target::OpenAiCompat, &document);
+    assert_eq!(
+        openai_wire(&request),
+        json!({"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": false})
+    );
+    assert_eq!(
+        notices,
+        [
+            Notice::Dropped("$.safety_identifier".to_string()),
+            Notice::Dropped("$.prompt_cache_key".to_string()),
+        ]
+    );
 }
 
 #[test]
