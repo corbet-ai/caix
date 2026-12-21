@@ -118,7 +118,7 @@ fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
     std::fs::read_dir(&arguments.cards_dir)
         .map_err(|_| unusable("cannot read the cards directory"))?;
     // Only the outermost message: the causes below it can quote a file.
-    let cards = cai_h::load_cards(&arguments.cards_dir)
+    let cards = caih::load_cards(&arguments.cards_dir)
         .map_err(|error| refused(format_args!("invalid cards: {error}")))?;
     std::fs::read_dir(&arguments.profiles_dir)
         .map_err(|_| unusable("cannot read the profiles directory"))?;

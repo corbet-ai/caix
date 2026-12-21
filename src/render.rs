@@ -9,7 +9,7 @@
 use std::error::Error;
 use std::fmt;
 
-use cai_h::{BriefViaCard, HarnessCard};
+use caih::{BriefViaCard, HarnessCard};
 use caip::Profiles;
 use cait::registry::{Registry, ToolKind};
 use serde_json::{Map, Value};
@@ -39,8 +39,6 @@ pub enum RenderError {
     NoLaunch(String),
     /// The launches of the card take the brief in different ways.
     MixedLaunches(String),
-    /// A launch takes the brief as an argument, which a brief never is.
-    BriefAsArgument(String),
     /// No ladder is declared for the kind of work.
     UnknownKind(String),
     /// The ladder of the kind has no such tier.
@@ -67,10 +65,6 @@ impl fmt::Display for RenderError {
                 f,
                 "the launches of {harness:?} take the brief in different ways"
             ),
-            Self::BriefAsArgument(launch) => write!(
-                f,
-                "launch {launch:?} takes the brief as an argument, which a brief never is"
-            ),
             Self::UnknownKind(kind) => write!(f, "no ladder is declared for kind {kind:?}"),
             Self::UnknownTier { kind, tier, ladder } => write!(
                 f,
@@ -92,7 +86,6 @@ fn brief_via(card: &HarnessCard) -> Result<BriefVia, RenderError> {
         let via = match launch.brief_via {
             BriefViaCard::Stdin => BriefVia::Stdin,
             BriefViaCard::FileArg => BriefVia::FileArg,
-            BriefViaCard::Arg => return Err(RenderError::BriefAsArgument(launch.id.clone())),
         };
         if found.is_some_and(|other| other != via) {
             return Err(RenderError::MixedLaunches(card.harness.clone()));

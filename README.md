@@ -118,7 +118,7 @@ use caix::translate::{Source, Target, translate};
 
 let translation = translate(Source::Anthropic, Target::OpenAiCompat, document)?;
 
-let cards = cai_h::load_cards(cards_dir)?;
+let cards = caih::load_cards(cards_dir)?;
 let profiles = caip::load_profiles(profiles_dir)?;
 let order = Order { harness: "claude", kind: "act", tier: "standard", brief: &brief };
 let rendering = render(order, &cards, &profiles, Some(&registry))?;

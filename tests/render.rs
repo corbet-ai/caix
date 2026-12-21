@@ -137,7 +137,7 @@ fn without_json_the_brief_alone_is_printed_byte_for_byte() {
 
 #[test]
 fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
-    let cards = cai_h::load_cards(Path::new(&fixture("cards"))).unwrap();
+    let cards = caih::load_cards(Path::new(&fixture("cards"))).unwrap();
     let claude = cards.iter().find(|card| card.harness == "claude").unwrap();
     let profiles = caip::load_profiles(Path::new(&fixture("profiles"))).unwrap();
     let order = Order {
@@ -146,7 +146,7 @@ fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
         tier: "standard",
         brief: "b",
     };
-    let refusal = |change: &dyn Fn(&mut cai_h::HarnessCard)| {
+    let refusal = |change: &dyn Fn(&mut caih::HarnessCard)| {
         let mut card = claude.clone();
         change(&mut card);
         render(order, &[card], &profiles, None).unwrap_err()
@@ -159,14 +159,10 @@ fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
     assert_eq!(
         refusal(&|card| {
             let mut other = card.launches[0].clone();
-            other.brief_via = cai_h::BriefViaCard::FileArg;
+            other.brief_via = caih::BriefViaCard::FileArg;
             card.launches.push(other);
         }),
         RenderError::MixedLaunches("claude".into())
-    );
-    assert_eq!(
-        refusal(&|card| card.launches[0].brief_via = cai_h::BriefViaCard::Arg),
-        RenderError::BriefAsArgument("claude-run".into())
     );
 }
 

@@ -114,20 +114,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "cai-h"
-version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-ai/caih.git?rev=5ebb76e1c72d57de1ed73ffca65ac9820bffe4d1#5ebb76e1c72d57de1ed73ffca65ac9820bffe4d1"
-dependencies = [
- "anyhow",
- "libc",
- "nix",
- "serde",
- "serde_json",
- "toml",
- "wait-timeout",
-]
-
-[[package]]
 name = "caig"
 version = "0.1.0"
 source = "git+https://git.corbet.ch/corbet-ai/caig.git?rev=26994c083caa8d71c13cac6c47622b85bdf4af99#26994c083caa8d71c13cac6c47622b85bdf4af99"
@@ -137,6 +123,20 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "caih"
+version = "0.1.0"
+source = "git+https://git.corbet.ch/corbet-ai/caih.git?rev=423bc0f891e813c8aeed99828c6f192fb89e5383#423bc0f891e813c8aeed99828c6f192fb89e5383"
+dependencies = [
+ "anyhow",
+ "libc",
+ "nix",
+ "serde",
+ "serde_json",
+ "toml",
+ "wait-timeout",
 ]
 
 [[package]]
@@ -165,8 +165,8 @@ dependencies = [
 name = "caix"
 version = "0.1.0"
 dependencies = [
- "cai-h",
  "caig",
+ "caih",
  "caip",
  "cait",
  "clap",
