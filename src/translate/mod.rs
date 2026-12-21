@@ -12,7 +12,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 
-use caig::{CacheBreakpoint, Request, ToolDef};
+use caig::{CacheBreakpoint, ContentPart, Message, Request, Role, ToolDef};
 use serde_json::json;
 
 mod anthropic;
@@ -168,6 +168,24 @@ impl Context {
             }),
             None => self.notices.push(Notice::CacheMark(mark.path)),
         }
+    }
+}
+
+/// `url`, if `caig` passes it on to a provider: `http` or `https` with a host
+/// and no login details. The rule is `caig`'s, so its encoder is asked.
+fn address(url: String, place: String) -> Result<String, Error> {
+    let probe = Request {
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![ContentPart::ImageUrl { url: url.clone() }],
+        }],
+        ..Request::default()
+    };
+    match caig::anthropic::request_body(&probe, false) {
+        Ok(_) => Ok(url),
+        Err(_) => Err(Error::Unsupported(format!(
+            "{place} (not an http address without login details)"
+        ))),
     }
 }
 

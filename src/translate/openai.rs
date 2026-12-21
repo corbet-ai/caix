@@ -7,7 +7,7 @@ use caig::{ContentPart, Message, Request, Role, ToolChoice, ToolDef};
 use serde_json::{Value, json};
 
 use super::object::{self, Object, invalid, items, printable};
-use super::{Context, Error, Notice, strict};
+use super::{Context, Error, Notice, address, strict};
 
 pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request, Error> {
     let model = top.name("model")?;
@@ -274,6 +274,9 @@ fn texts(message: &mut Object) -> Result<Vec<String>, Error> {
 }
 
 fn user_part(mut part: Object) -> Result<ContentPart, Error> {
+    if part.is("type", "file") {
+        return file_part(part);
+    }
     if !part.is("type", "image_url") {
         return text_part(part);
     }
@@ -284,15 +287,46 @@ fn user_part(mut part: Object) -> Result<ContentPart, Error> {
     image.only_default("detail", |value| value == "auto")?;
     let place = image.at("url");
     image.finish()?;
-    // Only an image that travels in the request: `caig` holds no address.
+    match url.strip_prefix("data:") {
+        Some(data) => inline(data)
+            .map(|(media_type, data_b64)| ContentPart::Image {
+                media_type,
+                data_b64,
+            })
+            .ok_or(Error::Unsupported(place)),
+        None => Ok(ContentPart::ImageUrl {
+            url: address(url, place)?,
+        }),
+    }
+}
+
+/// A file that travels in the request; one named by an id stays where it is.
+fn file_part(mut part: Object) -> Result<ContentPart, Error> {
+    part.string("type")?;
+    let mut file = part.object("file")?;
+    part.finish()?;
+    if file.holds("file_id") {
+        return Err(Error::Unsupported(file.at("file_id")));
+    }
+    let title = file.optional_string("filename")?;
+    let url = file.string("file_data")?;
+    let place = file.at("file_data");
+    file.finish()?;
     url.strip_prefix("data:")
-        .and_then(|rest| rest.split_once(";base64,"))
-        .filter(|(media, data)| !media.is_empty() && !media.contains(';') && !data.is_empty())
-        .map(|(media, data)| ContentPart::Image {
-            media_type: media.to_string(),
-            data_b64: data.to_string(),
+        .and_then(inline)
+        .map(|(media_type, data_b64)| ContentPart::Document {
+            media_type,
+            data_b64,
+            title,
         })
         .ok_or(Error::Unsupported(place))
+}
+
+/// The media type and the bytes of a `data:` URL, after its scheme.
+fn inline(url: &str) -> Option<(String, String)> {
+    url.split_once(";base64,")
+        .filter(|(media, data)| !media.is_empty() && !media.contains(';') && !data.is_empty())
+        .map(|(media, data)| (media.to_string(), data.to_string()))
 }
 
 fn user(message: &mut Object) -> Result<Message, Error> {

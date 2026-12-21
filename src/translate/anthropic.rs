@@ -11,7 +11,7 @@ use caig::{ContentPart, Message, Request, Role, Thinking, ToolChoice, ToolDef};
 use serde_json::{Value, json};
 
 use super::object::{self, Mark, Object, invalid, items, printable};
-use super::{Context, Error, Notice, Place, Target};
+use super::{Context, Error, Notice, Place, Target, address};
 
 pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request, Error> {
     let model = top.name("model")?;
@@ -290,7 +290,12 @@ fn push(role: Role, parts: Vec<Marked>, context: &mut Context, messages: &mut Ve
         .into_iter()
         .enumerate()
         .map(|(index, (part, mark))| {
-            context.cache(mark, Some(Place::Part(message, index)));
+            // A thinking block takes no mark.
+            let markable = !matches!(
+                part,
+                ContentPart::Thinking { .. } | ContentPart::RedactedThinking { .. }
+            );
+            context.cache(mark, markable.then_some(Place::Part(message, index)));
             part
         })
         .collect();
@@ -334,8 +339,8 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Mar
     let kind = block.string("type")?;
     let belongs = match kind.as_str() {
         "text" => true,
-        "image" => holder != Holder::Assistant,
-        "tool_use" => holder == Holder::Assistant,
+        "image" | "document" => holder != Holder::Assistant,
+        "thinking" | "redacted_thinking" | "tool_use" => holder == Holder::Assistant,
         "tool_result" => holder == Holder::User,
         other => {
             let place = block.at("type");
@@ -348,6 +353,18 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Mar
     if !belongs {
         return Err(invalid(block.at("type"), "a block this place may hold"));
     }
+    if context.target == Target::OpenAiCompat {
+        match kind.as_str() {
+            "thinking" | "redacted_thinking" => {
+                return Err(Error::Unsupported(format!("{} ({kind})", block.at("type"))));
+            }
+            // `caig` sends only the text of a result there.
+            "image" | "document" if holder == Holder::ToolResult => {
+                return Err(Error::Unsupported(block.path().to_string()));
+            }
+            _ => {}
+        }
+    }
     let part = match kind.as_str() {
         "text" => {
             block.only_default("citations", |value| *value == json!([]))?;
@@ -356,22 +373,46 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Mar
             }
         }
         "image" => {
-            if holder == Holder::ToolResult && context.target == Target::OpenAiCompat {
-                // `caig` sends only the text of a result there.
-                return Err(Error::Unsupported(block.path().to_string()));
-            }
             let mut source = block.object("source")?;
-            if source.string("type")? != "base64" {
-                return Err(Error::Unsupported(source.at("type")));
-            }
-            let media_type = source.name("media_type")?;
-            let data_b64 = source.name("data")?;
+            let part = match source.string("type")?.as_str() {
+                "base64" => ContentPart::Image {
+                    media_type: source.name("media_type")?,
+                    data_b64: source.name("data")?,
+                },
+                "url" => ContentPart::ImageUrl {
+                    url: address(source.name("url")?, source.at("url"))?,
+                },
+                _ => return Err(Error::Unsupported(source.at("type"))),
+            };
             source.finish()?;
-            ContentPart::Image {
-                media_type,
-                data_b64,
-            }
+            part
         }
+        "document" => {
+            block.only_default("citations", |value| *value == json!({ "enabled": false }))?;
+            let title = block.optional_string("title")?;
+            let mut source = block.object("source")?;
+            let part = match source.string("type")?.as_str() {
+                "base64" => ContentPart::Document {
+                    media_type: source.name("media_type")?,
+                    data_b64: source.name("data")?,
+                    title,
+                },
+                "url" if context.target == Target::Anthropic => ContentPart::DocumentUrl {
+                    url: address(source.name("url")?, source.at("url"))?,
+                    title,
+                },
+                _ => return Err(Error::Unsupported(source.at("type"))),
+            };
+            source.finish()?;
+            part
+        }
+        "thinking" => ContentPart::Thinking {
+            thinking: block.string("thinking")?,
+            signature: block.string("signature")?,
+        },
+        "redacted_thinking" => ContentPart::RedactedThinking {
+            data: block.name("data")?,
+        },
         "tool_use" => {
             block.only_default("caller", |value| *value == json!({ "type": "direct" }))?;
             let id = block.name("id")?;

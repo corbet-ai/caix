@@ -297,6 +297,83 @@ fn thinking_turned_off_is_carried_or_told() {
 }
 
 #[test]
+fn documents_addresses_and_thinking_reach_an_anthropic_provider() {
+    let blocks = json!([
+        {"type": "image", "source": {"type": "url", "url": "https://example.org/a.png"}},
+        {"type": "document", "title": "one.pdf",
+            "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}},
+        {"type": "document", "source": {"type": "url", "url": "https://example.org/a.pdf"}}
+    ]);
+    let thought = json!([
+        {"type": "thinking", "thinking": "t", "signature": "sig"},
+        {"type": "redacted_thinking", "data": "r"},
+        {"type": "text", "text": "done"}
+    ]);
+    let document = json!({"model": "m", "max_tokens": 1, "messages": [
+        {"role": "user", "content": blocks},
+        {"role": "assistant", "content": thought},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": blocks}]}
+    ]});
+    let (request, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(notices, []);
+    let wire = anthropic_wire(&request);
+    assert_eq!(wire["messages"][0]["content"], blocks);
+    assert_eq!(wire["messages"][1]["content"], thought);
+    assert_eq!(wire["messages"][2]["content"][0]["content"], blocks);
+}
+
+#[test]
+fn a_thinking_block_takes_no_cache_mark() {
+    let document = json!({"model": "m", "max_tokens": 1, "messages": [{"role": "assistant",
+        "content": [{"type": "thinking", "thinking": "t", "signature": "s",
+            "cache_control": {"type": "ephemeral"}}]}]});
+    let (request, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(
+        notices,
+        [Notice::CacheMark(
+            "$.messages[0].content[0].cache_control".to_string()
+        )]
+    );
+    anthropic_wire(&request);
+}
+
+#[test]
+fn files_and_image_addresses_cross_from_openai() {
+    let document = json!({"model": "m", "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://example.org/a.png"}},
+        {"type": "file", "file": {"filename": "one.pdf",
+            "file_data": "data:application/pdf;base64,aGk="}}
+    ]}]});
+
+    let (to_openai, notices) = request(Source::OpenAiCompat, Target::OpenAiCompat, &document);
+    assert_eq!(notices, []);
+    assert_eq!(openai_wire(&to_openai)["messages"], document["messages"]);
+
+    let (to_anthropic, _) = request(Source::OpenAiCompat, Target::Anthropic, &document);
+    assert_eq!(
+        anthropic_wire(&to_anthropic)["messages"][0]["content"],
+        json!([
+            {"type": "image", "source": {"type": "url", "url": "https://example.org/a.png"}},
+            {"type": "document", "title": "one.pdf",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}
+        ])
+    );
+}
+
+#[test]
+fn an_address_with_login_details_is_refused_and_not_repeated() {
+    // Assembled here so that no key-shaped literal stands in the source.
+    let url = ["https://user:", "hunter2", "@example.org/a.png"].concat();
+    let document = json!({"model": "m", "messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "url", "url": url}}]}]});
+    let error = run(Source::Anthropic, Target::Anthropic, &document).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported: $.messages[0].content[0].source.url (not an http address without login details)"
+    );
+}
+
+#[test]
 fn a_tool_choice_says_what_it_said() {
     let chosen = |extra: Value| {
         let mut document = json!({"model": "m", "max_tokens": 1,
@@ -488,8 +565,29 @@ fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
     for (role, block, message) in [
         (
             "user",
-            json!({"type": "document", "source": {}}),
-            "unsupported: $.messages[0].content[0].type (document)",
+            json!({"type": "document", "source": {"type": "url", "url": "https://example.org/a.pdf"}}),
+            "unsupported: $.messages[0].content[0].source.type",
+        ),
+        (
+            "user",
+            json!({"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "d"}}),
+            "unsupported: $.messages[0].content[0].source.type",
+        ),
+        (
+            "user",
+            json!({"type": "document", "context": "c", "source":
+                {"type": "base64", "media_type": "application/pdf", "data": "aGk="}}),
+            "unsupported: $.messages[0].content[0].context",
+        ),
+        (
+            "assistant",
+            json!({"type": "redacted_thinking", "data": "d"}),
+            "unsupported: $.messages[0].content[0].type (redacted_thinking)",
+        ),
+        (
+            "user",
+            json!({"type": "thinking", "thinking": "t", "signature": "s"}),
+            "invalid: $.messages[0].content[0].type",
         ),
         (
             "user",
@@ -503,7 +601,7 @@ fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
         ),
         (
             "user",
-            json!({"type": "image", "source": {"type": "url", "url": "https://example.org/a.png"}}),
+            json!({"type": "image", "source": {"type": "file", "file_id": "f"}}),
             "unsupported: $.messages[0].content[0].source.type",
         ),
         (
@@ -570,8 +668,16 @@ fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
             "unsupported: $.messages[0].role (function)",
         ),
         (
-            json!({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.org/a.png"}}]}]}),
+            json!({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "ftp://example.org/a.png"}}]}]}),
             "unsupported: $.messages[0].content[0].image_url.url",
+        ),
+        (
+            json!({"messages": [{"role": "user", "content": [{"type": "file", "file": {"file_id": "f"}}]}]}),
+            "unsupported: $.messages[0].content[0].file.file_id",
+        ),
+        (
+            json!({"messages": [{"role": "user", "content": [{"type": "file", "file": {"file_data": "aGk="}}]}]}),
+            "unsupported: $.messages[0].content[0].file.file_data",
         ),
         (
             json!({"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {}}]}]}),
