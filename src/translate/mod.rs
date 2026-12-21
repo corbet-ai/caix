@@ -68,6 +68,9 @@ pub enum Notice {
     /// A field with no place in the result: a display hint or a caller's
     /// label.
     Dropped(String),
+    /// Thinking was turned off, which this target cannot be told: a reasoning
+    /// model there thinks unless it is.
+    ThinkingNotOff(String),
     /// A cache mark that is not carried. It tells the provider nothing about
     /// what to say, only what it may keep, so the request may cost more.
     CacheMark(String),
@@ -83,6 +86,10 @@ impl fmt::Display for Notice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Notice::Dropped(path) => write!(f, "dropped: {path}"),
+            Notice::ThinkingNotOff(path) => write!(
+                f,
+                "dropped: {path} (the target is not told to not think: a reasoning model may)"
+            ),
             Notice::CacheMark(path) => write!(
                 f,
                 "dropped: {path} (a cache mark is not carried: the request may cost more)"

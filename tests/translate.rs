@@ -276,6 +276,27 @@ fn an_openai_request_keeps_its_settings() {
 }
 
 #[test]
+fn thinking_turned_off_is_carried_or_told() {
+    let document = json!({"model": "m", "max_tokens": 1, "thinking": {"type": "disabled"},
+        "messages": [{"role": "user", "content": "hi"}]});
+
+    let (kept, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(notices, []);
+    assert_eq!(
+        anthropic_wire(&kept)["thinking"],
+        json!({"type": "disabled"})
+    );
+
+    let (left, notices) = request(Source::Anthropic, Target::OpenAiCompat, &document);
+    assert!(left.thinking.is_none());
+    assert_eq!(notices, [Notice::ThinkingNotOff("$.thinking".to_string())]);
+    assert_eq!(
+        notices[0].to_string(),
+        "dropped: $.thinking (the target is not told to not think: a reasoning model may)"
+    );
+}
+
+#[test]
 fn a_tool_choice_says_what_it_said() {
     let chosen = |extra: Value| {
         let mut document = json!({"model": "m", "max_tokens": 1,

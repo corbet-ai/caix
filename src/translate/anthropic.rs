@@ -115,17 +115,18 @@ fn tool_choice(top: &mut Object, offered: bool) -> Result<Option<ToolChoice>, Er
     Ok(choice_made)
 }
 
-fn thinking(top: &mut Object, context: &Context) -> Result<Option<Thinking>, Error> {
+fn thinking(top: &mut Object, context: &mut Context) -> Result<Option<Thinking>, Error> {
     let Some(value) = top.take("thinking") else {
         return Ok(None);
     };
     if context.target == Target::OpenAiCompat {
-        // Not thinking is what a request without the setting asks for there.
-        return if value == json!({ "type": "disabled" }) {
-            Ok(None)
-        } else {
-            Err(Error::Unsupported(top.at("thinking")))
-        };
+        if value != json!({ "type": "disabled" }) {
+            return Err(Error::Unsupported(top.at("thinking")));
+        }
+        context
+            .notices
+            .push(Notice::ThinkingNotOff(top.at("thinking")));
+        return Ok(None);
     }
     let mut setting = Object::new(value, top.at("thinking"))?;
     let thinking = match setting.string("type")?.as_str() {
