@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use caig::{ContentPart, Message, Request, Role, ToolDef};
+use caig::{ContentPart, Message, Request, Role, Thinking, ToolChoice, ToolDef};
 use serde_json::{Value, json};
 
-use super::object::{self, Object, invalid, items, printable};
-use super::{Context, Error, Notice, Target};
+use super::object::{self, Mark, Object, invalid, items, printable};
+use super::{Context, Error, Notice, Place, Target};
 
 pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request, Error> {
     let model = top.name("model")?;
@@ -24,11 +24,34 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
         Some(blocks) => system_blocks(blocks, &top.at("system"), context)?,
     };
     let tools = object::tools(&mut top, context, tool)?;
-    choice_left_to_the_model(&mut top)?;
-    top.only_default("thinking", |value| *value == json!({ "type": "disabled" }))?;
-    top.only_default("stop_sequences", |value| *value == json!([]))?;
-    top.discard("metadata", context);
-    top.uncached(context);
+    let tool_choice = tool_choice(&mut top, !tools.is_empty())?;
+    let thinking = thinking(&mut top, context)?;
+    let (effort, output_schema) = output_config(&mut top)?;
+    let stop_sequences = match top.take("stop_sequences") {
+        None => Vec::new(),
+        Some(value) => object::strings(value, &top.at("stop_sequences"))?,
+    };
+    let top_p = top.share("top_p")?;
+    let top_k = match top.for_anthropic("top_k", context)? {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|top_k| u32::try_from(top_k).ok())
+                .ok_or_else(|| invalid(top.at("top_k"), "a whole number"))?,
+        ),
+    };
+    let user_id = user_id(&mut top)?;
+    let service_tier = top.optional_string("service_tier")?;
+    let inference_geo = match top.for_anthropic("inference_geo", context)? {
+        None => None,
+        Some(Value::String(geo)) => Some(geo),
+        Some(_) => return Err(invalid(top.at("inference_geo"), "a string")),
+    };
+    let container = top.for_anthropic("container", context)?;
+    // Automatic caching marks no block, so there is nowhere to keep it.
+    let automatic = top.mark();
+    context.cache(automatic, None);
 
     let path = top.at("messages");
     let mut messages = Vec::new();
@@ -49,38 +72,144 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
         tools,
         stream,
         metadata: BTreeMap::new(),
+        user_id,
+        stop_sequences,
+        top_p,
+        top_k,
+        tool_choice,
+        thinking,
+        effort,
+        output_schema,
+        service_tier,
+        inference_geo,
+        container,
+        cache: Vec::new(),
     })
 }
 
-/// `tool_choice` may only say what is true without it.
-fn choice_left_to_the_model(top: &mut Object) -> Result<(), Error> {
+/// How the tools may be used; `None` where the document says what would happen
+/// anyway.
+fn tool_choice(top: &mut Object, offered: bool) -> Result<Option<ToolChoice>, Error> {
     let Some(value) = top.take("tool_choice") else {
-        return Ok(());
+        return Ok(None);
     };
     let mut choice = Object::new(value, top.at("tool_choice"))?;
-    choice.only_default("type", |value| value == "auto")?;
-    choice.only_default("disable_parallel_tool_use", |value| *value == json!(false))?;
-    choice.finish()
+    let kind = choice.string("type")?;
+    let disable_parallel_tool_use =
+        kind != "none" && choice.boolean("disable_parallel_tool_use")?;
+    let choice_made = match kind.as_str() {
+        "auto" => disable_parallel_tool_use.then_some(ToolChoice::Auto {
+            disable_parallel_tool_use,
+        }),
+        "any" => Some(ToolChoice::Any {
+            disable_parallel_tool_use,
+        }),
+        "tool" => Some(ToolChoice::Tool {
+            name: choice.name("name")?,
+            disable_parallel_tool_use,
+        }),
+        "none" => offered.then_some(ToolChoice::None),
+        _ => return Err(Error::Unsupported(choice.at("type"))),
+    };
+    choice.finish()?;
+    Ok(choice_made)
+}
+
+fn thinking(top: &mut Object, context: &Context) -> Result<Option<Thinking>, Error> {
+    let Some(value) = top.take("thinking") else {
+        return Ok(None);
+    };
+    if context.target == Target::OpenAiCompat {
+        // Not thinking is what a request without the setting asks for there.
+        return if value == json!({ "type": "disabled" }) {
+            Ok(None)
+        } else {
+            Err(Error::Unsupported(top.at("thinking")))
+        };
+    }
+    let mut setting = Object::new(value, top.at("thinking"))?;
+    let thinking = match setting.string("type")?.as_str() {
+        "enabled" => Thinking::Enabled {
+            budget_tokens: setting
+                .count("budget_tokens")?
+                .ok_or_else(|| invalid(setting.at("budget_tokens"), "a positive whole number"))?,
+            display: setting.optional_string("display")?,
+        },
+        "disabled" => Thinking::Disabled,
+        "adaptive" => Thinking::Adaptive {
+            display: setting.optional_string("display")?,
+        },
+        "between_tools" => Thinking::BetweenTools,
+        _ => return Err(Error::Unsupported(setting.at("type"))),
+    };
+    setting.finish()?;
+    Ok(Some(thinking))
+}
+
+/// The effort and the output schema.
+fn output_config(top: &mut Object) -> Result<(Option<String>, Option<Value>), Error> {
+    let Some(value) = top.take("output_config") else {
+        return Ok((None, None));
+    };
+    let mut config = Object::new(value, top.at("output_config"))?;
+    let effort = config.optional_string("effort")?;
+    let schema = match config.take("format") {
+        None => None,
+        Some(value) => {
+            let mut format = Object::new(value, config.at("format"))?;
+            if format.string("type")? != "json_schema" {
+                return Err(Error::Unsupported(format.at("type")));
+            }
+            let schema = format
+                .schema("schema")?
+                .ok_or_else(|| invalid(format.at("schema"), "a JSON schema object"))?;
+            format.finish()?;
+            Some(schema)
+        }
+    };
+    config.finish()?;
+    Ok((effort, schema))
+}
+
+fn user_id(top: &mut Object) -> Result<Option<String>, Error> {
+    let Some(value) = top.take("metadata") else {
+        return Ok(None);
+    };
+    let mut metadata = Object::new(value, top.at("metadata"))?;
+    let user_id = metadata.optional_string("user_id")?;
+    metadata.finish()?;
+    Ok(user_id)
 }
 
 fn system_blocks(value: Value, path: &str, context: &mut Context) -> Result<Option<String>, Error> {
     let mut texts = Vec::new();
+    // Only a mark on the last block says what a mark on the one string says.
+    let mut last = None;
     for (value, block_path) in items(value, path)? {
         let mut block = Object::new(value, block_path)?;
         if block.string("type")? != "text" {
             return Err(Error::Unsupported(block.at("type")));
         }
         texts.push(block.string("text")?);
-        block.uncached(context);
+        context.cache(last.take(), None);
+        last = block.mark();
         block.finish()?;
     }
     if texts.len() > 1 {
         context.notices.push(Notice::Joined(path.to_string()));
     }
-    Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
+    let system = (!texts.is_empty()).then(|| texts.join("\n\n"));
+    // `caig` sends no empty instruction, so there would be nothing to mark.
+    let marked = system.as_deref().filter(|text| !text.is_empty());
+    context.cache(last, marked.map(|_| Place::System));
+    Ok(system)
 }
 
-pub(super) fn tool(mut tool: Object, context: &mut Context) -> Result<ToolDef, Error> {
+pub(super) fn tool(
+    mut tool: Object,
+    context: &mut Context,
+    index: usize,
+) -> Result<ToolDef, Error> {
     // Tools the provider runs itself carry another type and cannot be moved.
     tool.only_default("type", |value| value == "custom")?;
     let name = tool.name("name")?;
@@ -88,12 +217,15 @@ pub(super) fn tool(mut tool: Object, context: &mut Context) -> Result<ToolDef, E
     let input_schema = tool
         .schema("input_schema")?
         .ok_or_else(|| invalid(tool.at("input_schema"), "a JSON schema object"))?;
-    tool.uncached(context);
+    let strict = tool.boolean("strict")?.then_some(true);
+    let mark = tool.mark();
+    context.cache(mark, Some(Place::Tool(index)));
     tool.finish()?;
     Ok(ToolDef {
         name,
         description,
         input_schema,
+        strict,
     })
 }
 
@@ -104,6 +236,9 @@ enum Holder {
     Assistant,
     ToolResult,
 }
+
+/// A content part and the cache mark it carried.
+type Marked = (ContentPart, Option<Mark>);
 
 fn message(
     mut message: Object,
@@ -127,15 +262,11 @@ fn message(
         if context.target == Target::OpenAiCompat {
             no_text_after_a_call(&parts, &path)?;
         }
-        let content = context.keep_apart(parts, true, &path);
-        messages.push(Message {
-            role: Role::Assistant,
-            content,
-        });
+        push(Role::Assistant, parts, context, messages);
         return Ok(());
     }
 
-    let is_result = |part: &ContentPart| matches!(part, ContentPart::ToolResult { .. });
+    let is_result = |(part, _): &Marked| matches!(part, ContentPart::ToolResult { .. });
     let mut results = parts;
     let answers = results.iter().take_while(|part| is_result(part)).count();
     let rest = results.split_off(answers);
@@ -143,26 +274,33 @@ fn message(
         return Err(invalid(path, "tool results before any other block"));
     }
     if !results.is_empty() {
-        messages.push(Message {
-            role: Role::Tool,
-            content: results,
-        });
+        push(Role::Tool, results, context, messages);
     }
     if !rest.is_empty() {
-        let content = context.keep_apart(rest, false, &path);
-        messages.push(Message {
-            role: Role::User,
-            content,
-        });
+        push(Role::User, rest, context, messages);
     }
     Ok(())
 }
 
+/// Add one message, placing the marks of its parts.
+fn push(role: Role, parts: Vec<Marked>, context: &mut Context, messages: &mut Vec<Message>) {
+    let message = messages.len();
+    let content = parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, (part, mark))| {
+            context.cache(mark, Some(Place::Part(message, index)));
+            part
+        })
+        .collect();
+    messages.push(Message { role, content });
+}
+
 /// An OpenAI-compatible message holds its text apart from its tool calls, so
 /// a text after a call would move in front of it.
-fn no_text_after_a_call(parts: &[ContentPart], path: &str) -> Result<(), Error> {
+fn no_text_after_a_call(parts: &[Marked], path: &str) -> Result<(), Error> {
     let mut called = false;
-    for (index, part) in parts.iter().enumerate() {
+    for (index, (part, _)) in parts.iter().enumerate() {
         match part {
             ContentPart::ToolUse { .. } => called = true,
             ContentPart::Text { text } if called && !text.is_empty() => {
@@ -181,9 +319,9 @@ fn content_parts(
     path: &str,
     holder: Holder,
     context: &mut Context,
-) -> Result<Vec<ContentPart>, Error> {
+) -> Result<Vec<Marked>, Error> {
     match content {
-        Value::String(text) => Ok(vec![ContentPart::Text { text }]),
+        Value::String(text) => Ok(vec![(ContentPart::Text { text }, None)]),
         blocks => items(blocks, path)?
             .into_iter()
             .map(|(value, path)| block(Object::new(value, path)?, holder, context))
@@ -191,7 +329,7 @@ fn content_parts(
     }
 }
 
-fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<ContentPart, Error> {
+fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Marked, Error> {
     let kind = block.string("type")?;
     let belongs = match kind.as_str() {
         "text" => true,
@@ -244,21 +382,33 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Con
             ContentPart::ToolUse { id, name, input }
         }
         _ => {
-            // A failed call has no mark in `caig`'s result.
-            block.only_default("is_error", |value| *value == json!(false))?;
+            let is_error = block.boolean("is_error")?;
+            if is_error && context.target == Target::OpenAiCompat {
+                // That protocol cannot say that a call failed.
+                return Err(Error::Unsupported(block.at("is_error")));
+            }
             let tool_use_id = block.name("tool_use_id")?;
             let path = block.at("content");
-            let content = match block.take("content") {
+            let inner = match block.take("content") {
                 None => Vec::new(),
                 Some(content) => content_parts(content, &path, Holder::ToolResult, context)?,
             };
+            // A breakpoint names a part of a message, not one inside a result.
+            let content = inner
+                .into_iter()
+                .map(|(part, mark)| {
+                    context.cache(mark, None);
+                    part
+                })
+                .collect();
             ContentPart::ToolResult {
                 tool_use_id,
-                content: context.keep_apart(content, false, &path),
+                content,
+                is_error,
             }
         }
     };
-    block.uncached(context);
+    let mark = block.mark();
     block.finish()?;
-    Ok(part)
+    Ok((part, mark))
 }

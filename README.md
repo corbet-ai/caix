@@ -54,7 +54,8 @@ that holds only `tools` is read as a tool list.
 `--to` is the `caig` provider the request is going to. **What caix prints is
 `caig`'s own request, not the provider's wire format**: `caig` writes that when
 it sends, so the family has one encoder. A tool list comes out as
-`{"tools":[{"name","description","input_schema"}]}`.
+`{"tools":[{"name","description","input_schema"}]}`, with `strict` where a tool
+asks for it.
 
     caix translate --from anthropic --to openai-compat --input request.json |
         caig complete --provider openai-compat --endpoint "$URL" --key-env "$NAME"
@@ -68,38 +69,42 @@ refused. A `null` counts as absent.
 
 | Outcome | What |
 |---|---|
-| carried | model, instructions, text, base64 images, tool definitions, tool calls and their results, token limit, temperature, `stream` |
-| notice `dropped` | `cache_control` (each mark is named: the request may cost more), `prompt_cache_key`, `metadata`, `user`, `safety_identifier`, a streamed call's `index`; MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
+| carried | model, instructions, text, base64 images, tool definitions (`strict` included), tool calls and their results, tool choice, token limit, temperature, `top_p`, stop sequences, effort, output schema, service tier, the end user's id, `stream` |
+| carried to `anthropic` only | `top_k`, thinking, `inference_geo`, `container`, a failed tool result (`is_error`), cache marks |
+| notice `dropped` | a cache mark that is not carried, `prompt_cache_key`, OpenAI `metadata`, `user` where `safety_identifier` names someone else, an output schema's `name`, a streamed call's `index`; MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
 | notice `joined text blocks` | several instruction blocks or messages (`system` and `developer` alike), put into one string with a blank line (`\n\n`) between them |
-| accepted, saying nothing new | `tool_choice` auto, `parallel_tool_calls` true, `n` 1, `store` false, empty `stop`, `strict` false, disabled `thinking`, `is_error` false, `stream_options.include_usage`; from OpenAI also `top_p` 1, zero penalties, empty `logit_bias`, `logprobs` false, `response_format` text, empty `annotations`, empty call `arguments` (read as `{}`) |
-| refused | everything else, among it `top_p`, `top_k`, stop sequences, a forced or forbidden tool choice, thinking, a failed tool result (`is_error`), documents, audio, image addresses, server tools, strict schemas, response formats, an MCP list with a `nextCursor` |
+| accepted, saying nothing new | `tool_choice` auto, `parallel_tool_calls` true, `n` 1, `store` false, empty `stop`, `strict` false, `is_error` false, `stream_options.include_usage`; from OpenAI also `top_p` 1, zero penalties, empty `logit_bias`, `logprobs` false, `response_format` text, empty `annotations`, empty call `arguments` (read as `{}`); towards `openai-compat` also disabled `thinking` |
+| refused | everything else, among it thinking blocks of an earlier turn, documents, audio, image addresses, server tools, a response format other than a strict JSON schema, an MCP list with a `nextCursor` |
 
 A cache mark says what a provider may keep, not what the model reads, so it never
-causes a refusal: instruction blocks are joined whether or not their marks agree.
+causes a refusal. For `anthropic`, the mark of a tool, of a block of a message and
+of the last instruction block is carried. Any other mark, such as one inside a
+tool result or the request-wide one, and every mark for `openai-compat`, is named
+as dropped: the request may cost more.
 
-Most of the refusals are things `caig`'s request has no field for yet. Two more
-keep a document from changing on the way:
+Numbers go through as written, however long they are. Two things keep a document
+from changing on the way:
 
 - **A repeated key**, at any depth, also inside a call's `arguments`: only one of
   its values could survive.
-- **A number that would come out changed**, such as an integer beyond 64 bits, a
-  fraction with more digits than a 64-bit float holds, or a temperature that does
-  not fit single precision.
+- **A key the JSON reader keeps for itself** (`$serde_json::private::...`): it
+  would be read as something else.
 
 The keys of every object come out sorted, those of tool schemas included.
 
-The target adds its own limits, because `caig` would otherwise lose something on
-the way there:
+The target adds its own limits, because its protocol, or `caig` on the way there,
+has no place for something:
 
 | Target | What caix does |
 |---|---|
-| `openai-compat` | refuses an image inside a tool result, and a text after a tool call in an assistant turn (it would move in front of the call); joins several text blocks of one message or result with a blank line, with a notice |
+| `openai-compat` | refuses `top_k`, thinking, `inference_geo`, `container`, a failed tool result, an image inside a tool result, and a text after a tool call in an assistant turn (it would move in front of the call) |
 | `anthropic` | refuses a temperature above 1; says when a request sets no token limit, for which `caig` sends 4096 |
 
 Tool results always come out in a `tool` message, the only place from which
 `caig` sends them to an OpenAI-compatible provider. Instructions that follow the
 first message of an OpenAI conversation are refused, since they would move to
-the front.
+the front. Words such as effort and service tier go through as written: the
+provider answers for those it does not know.
 
 ## Exit codes
 

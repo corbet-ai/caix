@@ -12,7 +12,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 
-use caig::{ContentPart, Request, ToolDef};
+use caig::{CacheBreakpoint, Request, ToolDef};
 use serde_json::json;
 
 mod anthropic;
@@ -21,7 +21,7 @@ mod object;
 mod openai;
 mod strict;
 
-use object::Object;
+use object::{Mark, Object};
 
 /// The protocol the input document is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,9 +71,8 @@ pub enum Notice {
     /// A cache mark that is not carried. It tells the provider nothing about
     /// what to say, only what it may keep, so the request may cost more.
     CacheMark(String),
-    /// Text blocks joined with a blank line, because `caig` holds the
-    /// instructions as one string, or would send the blocks to this provider
-    /// with nothing between them.
+    /// Instruction blocks joined with a blank line, because `caig` holds the
+    /// instructions as one string.
     Joined(String),
     /// The request sets no token limit, so `caig` sets one of its own for
     /// Anthropic.
@@ -132,46 +131,36 @@ impl StdError for Error {}
 /// What the decoders share.
 struct Context {
     target: Target,
+    /// Whether the result can hold cache breakpoints: a request for Anthropic.
+    holds_marks: bool,
+    cache: Vec<CacheBreakpoint>,
     notices: Vec<Notice>,
 }
 
+/// A place in a request that a cache breakpoint can name.
+#[derive(Clone, Copy)]
+enum Place {
+    System,
+    Tool(usize),
+    Part(usize, usize),
+}
+
 impl Context {
-    /// Join the text parts of one message or tool result where `caig` would
-    /// otherwise run them together. `always` is for assistant messages, whose
-    /// texts `caig` joins even when tool calls stand beside them.
-    fn keep_apart(
-        &mut self,
-        parts: Vec<ContentPart>,
-        always: bool,
-        path: &str,
-    ) -> Vec<ContentPart> {
-        let is_text = |part: &ContentPart| matches!(part, ContentPart::Text { .. });
-        let texts = parts.iter().filter(|part| is_text(part)).count();
-        let run_together = always || texts == parts.len();
-        if self.target != Target::OpenAiCompat || texts < 2 || !run_together {
-            return parts;
+    /// Keep a cache mark as a breakpoint at `place`, or name it as left
+    /// behind.
+    fn cache(&mut self, mark: Option<Mark>, place: Option<Place>) {
+        let Some(mark) = mark else {
+            return;
+        };
+        let place = place.filter(|_| self.holds_marks);
+        match place.zip(mark.lifetime()) {
+            Some((place, ttl)) => self.cache.push(match place {
+                Place::System => CacheBreakpoint::System { ttl },
+                Place::Tool(index) => CacheBreakpoint::Tool { index, ttl },
+                Place::Part(message, part) => CacheBreakpoint::Part { message, part, ttl },
+            }),
+            None => self.notices.push(Notice::CacheMark(mark.path)),
         }
-        let joined: Vec<&str> = parts
-            .iter()
-            .filter_map(|part| match part {
-                ContentPart::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let mut joined = Some(ContentPart::Text {
-            text: joined.join("\n\n"),
-        });
-        self.notices.push(Notice::Joined(path.to_string()));
-        parts
-            .into_iter()
-            .filter_map(|part| {
-                if is_text(&part) {
-                    joined.take()
-                } else {
-                    Some(part)
-                }
-            })
-            .collect()
     }
 }
 
@@ -181,6 +170,8 @@ pub fn translate(from: Source, to: Target, document: &[u8]) -> Result<Translatio
     let top = Object::new(value, "$".to_string())?;
     let mut context = Context {
         target: to,
+        holds_marks: to == Target::Anthropic && !top.holds_only("tools"),
+        cache: Vec::new(),
         notices: Vec::new(),
     };
     let payload = match from {
@@ -191,7 +182,11 @@ pub fn translate(from: Source, to: Target, document: &[u8]) -> Result<Translatio
         Source::OpenAiCompat if top.holds_only("tools") => {
             Payload::Tools(object::tool_list(top, &mut context, openai::tool)?)
         }
-        Source::Anthropic => Payload::Request(Box::new(anthropic::request(top, &mut context)?)),
+        Source::Anthropic => {
+            let mut request = anthropic::request(top, &mut context)?;
+            request.cache = std::mem::take(&mut context.cache);
+            Payload::Request(Box::new(request))
+        }
         Source::OpenAiCompat => Payload::Request(Box::new(openai::request(top, &mut context)?)),
     };
     if let Payload::Request(request) = &payload

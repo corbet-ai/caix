@@ -17,7 +17,7 @@ pub(super) fn tools(mut top: Object, context: &mut Context) -> Result<Vec<ToolDe
     Ok(tools)
 }
 
-fn tool(mut tool: Object, context: &mut Context) -> Result<ToolDef, Error> {
+fn tool(mut tool: Object, context: &mut Context, _index: usize) -> Result<ToolDef, Error> {
     let name = tool.name("name")?;
     let description = tool.optional_string("description")?.unwrap_or_default();
     let input_schema = tool
@@ -40,5 +40,6 @@ fn tool(mut tool: Object, context: &mut Context) -> Result<ToolDef, Error> {
         name,
         description,
         input_schema,
+        strict: None,
     })
 }

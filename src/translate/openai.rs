@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use caig::{ContentPart, Message, Request, Role, ToolDef};
+use caig::{ContentPart, Message, Request, Role, ToolChoice, ToolDef};
 use serde_json::{Value, json};
 
 use super::object::{self, Object, invalid, items, printable};
@@ -25,21 +25,29 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
         options.finish()?;
     }
     let tools = object::tools(&mut top, context, tool)?;
-    top.only_default("tool_choice", |value| value == "auto")?;
-    top.only_default("parallel_tool_calls", |value| *value == json!(true))?;
+    let tool_choice = tool_choice(&mut top, !tools.is_empty())?;
     top.only_default("n", |value| *value == json!(1))?;
-    top.only_default("stop", |value| *value == json!([]))?;
     top.only_default("store", |value| *value == json!(false))?;
     // Defaults that clients spell out.
-    top.only_default("top_p", |value| value.as_f64() == Some(1.0))?;
     top.only_default("presence_penalty", |value| value.as_f64() == Some(0.0))?;
     top.only_default("frequency_penalty", |value| value.as_f64() == Some(0.0))?;
     top.only_default("logit_bias", |value| *value == json!({}))?;
     top.only_default("logprobs", |value| *value == json!(false))?;
-    top.only_default("response_format", |value| {
-        *value == json!({ "type": "text" })
-    })?;
-    for label in ["user", "safety_identifier", "prompt_cache_key", "metadata"] {
+    // Clients spell out 1, which says nothing and which some providers refuse
+    // beside a temperature.
+    let top_p = top
+        .share("top_p")?
+        .filter(|share| share.as_f64() != Some(1.0));
+    let stop_sequences = match top.take("stop") {
+        None => Vec::new(),
+        Some(Value::String(stop)) => vec![stop],
+        Some(value) => object::strings(value, &top.at("stop"))?,
+    };
+    let effort = top.optional_string("reasoning_effort")?;
+    let output_schema = output_schema(&mut top, context)?;
+    let service_tier = top.optional_string("service_tier")?;
+    let user_id = user_id(&mut top, context)?;
+    for label in ["prompt_cache_key", "metadata"] {
         top.discard(label, context);
     }
 
@@ -57,10 +65,10 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
                 }
                 system.extend(texts(&mut message)?);
             }
-            "user" => messages.push(user(&mut message, context)?),
+            "user" => messages.push(user(&mut message)?),
             "assistant" => messages.push(assistant(&mut message, context)?),
             "tool" => {
-                let result = tool_result(&mut message, context)?;
+                let result = tool_result(&mut message)?;
                 match messages.last_mut() {
                     Some(last) if last.role == Role::Tool => last.content.push(result),
                     _ => messages.push(Message {
@@ -96,10 +104,104 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
         tools,
         stream,
         metadata: BTreeMap::new(),
+        user_id,
+        stop_sequences,
+        top_p,
+        top_k: None,
+        tool_choice,
+        thinking: None,
+        effort,
+        output_schema,
+        service_tier,
+        inference_geo: None,
+        container: None,
+        cache: Vec::new(),
     })
 }
 
-pub(super) fn tool(mut tool: Object, _context: &mut Context) -> Result<ToolDef, Error> {
+/// How the tools may be used; `None` where the document says what would happen
+/// anyway.
+fn tool_choice(top: &mut Object, offered: bool) -> Result<Option<ToolChoice>, Error> {
+    let disable_parallel_tool_use = match top.take("parallel_tool_calls") {
+        None => false,
+        Some(Value::Bool(parallel)) => !parallel,
+        Some(_) => return Err(invalid(top.at("parallel_tool_calls"), "true or false")),
+    };
+    let auto = || {
+        disable_parallel_tool_use.then_some(ToolChoice::Auto {
+            disable_parallel_tool_use,
+        })
+    };
+    Ok(match top.take("tool_choice") {
+        None => auto().filter(|_| offered),
+        Some(Value::String(word)) => match word.as_str() {
+            "auto" => auto().filter(|_| offered),
+            "required" => Some(ToolChoice::Any {
+                disable_parallel_tool_use,
+            }),
+            "none" => offered.then_some(ToolChoice::None),
+            _ => return Err(Error::Unsupported(top.at("tool_choice"))),
+        },
+        Some(value) => {
+            let mut choice = Object::new(value, top.at("tool_choice"))?;
+            if choice.string("type")? != "function" {
+                return Err(Error::Unsupported(choice.at("type")));
+            }
+            let mut function = choice.object("function")?;
+            choice.finish()?;
+            let name = function.name("name")?;
+            function.finish()?;
+            Some(ToolChoice::Tool {
+                name,
+                disable_parallel_tool_use,
+            })
+        }
+    })
+}
+
+/// The schema of `response_format`, if it asks for one.
+fn output_schema(top: &mut Object, context: &mut Context) -> Result<Option<Value>, Error> {
+    let Some(value) = top.take("response_format") else {
+        return Ok(None);
+    };
+    let mut format = Object::new(value, top.at("response_format"))?;
+    let schema = match format.string("type")?.as_str() {
+        "text" => None,
+        "json_schema" => {
+            let mut wanted = format.object("json_schema")?;
+            wanted.discard("name", context);
+            // `caig` always asks for the schema to be held, so only a request
+            // that asks for the same can be passed on.
+            if !wanted.boolean("strict")? {
+                return Err(Error::Unsupported(wanted.at("strict")));
+            }
+            let schema = wanted
+                .schema("schema")?
+                .ok_or_else(|| invalid(wanted.at("schema"), "a JSON schema object"))?;
+            wanted.finish()?;
+            Some(schema)
+        }
+        _ => return Err(Error::Unsupported(format.at("type"))),
+    };
+    format.finish()?;
+    Ok(schema)
+}
+
+/// The end user the call is made for, under its newer name or its older one.
+fn user_id(top: &mut Object, context: &mut Context) -> Result<Option<String>, Error> {
+    let older = top.optional_string("user")?;
+    let newer = top.optional_string("safety_identifier")?;
+    if newer.is_some() && older.is_some() && newer != older {
+        context.notices.push(Notice::Dropped(top.at("user")));
+    }
+    Ok(newer.or(older))
+}
+
+pub(super) fn tool(
+    mut tool: Object,
+    _context: &mut Context,
+    _index: usize,
+) -> Result<ToolDef, Error> {
     if tool.string("type")? != "function" {
         return Err(Error::Unsupported(tool.at("type")));
     }
@@ -111,12 +213,13 @@ pub(super) fn tool(mut tool: Object, _context: &mut Context) -> Result<ToolDef, 
     let input_schema = function
         .schema("parameters")?
         .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-    function.only_default("strict", |value| *value == json!(false))?;
+    let strict = function.boolean("strict")?.then_some(true);
     function.finish()?;
     Ok(ToolDef {
         name,
         description,
         input_schema,
+        strict,
     })
 }
 
@@ -192,7 +295,7 @@ fn user_part(mut part: Object) -> Result<ContentPart, Error> {
         .ok_or(Error::Unsupported(place))
 }
 
-fn user(message: &mut Object, context: &mut Context) -> Result<Message, Error> {
+fn user(message: &mut Object) -> Result<Message, Error> {
     let content = message.required("content", "a string or an array of parts")?;
     let path = message.at("content");
     let content = parts(content, &path, user_part)?;
@@ -201,7 +304,7 @@ fn user(message: &mut Object, context: &mut Context) -> Result<Message, Error> {
     }
     Ok(Message {
         role: Role::User,
-        content: context.keep_apart(content, false, &path),
+        content,
     })
 }
 
@@ -229,7 +332,7 @@ fn assistant(message: &mut Object, context: &mut Context) -> Result<Message, Err
     }
     Ok(Message {
         role: Role::Assistant,
-        content: context.keep_apart(content, true, &path),
+        content,
     })
 }
 
@@ -257,12 +360,12 @@ fn tool_call(mut call: Object, context: &mut Context) -> Result<ContentPart, Err
     Ok(ContentPart::ToolUse { id, name, input })
 }
 
-fn tool_result(message: &mut Object, context: &mut Context) -> Result<ContentPart, Error> {
+fn tool_result(message: &mut Object) -> Result<ContentPart, Error> {
     let tool_use_id = message.name("tool_call_id")?;
-    let path = message.at("content");
     let content = text_content(message)?;
     Ok(ContentPart::ToolResult {
         tool_use_id,
-        content: context.keep_apart(content, false, &path),
+        content,
+        is_error: false,
     })
 }

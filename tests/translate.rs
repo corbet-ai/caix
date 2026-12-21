@@ -25,11 +25,11 @@ fn tools(from: Source, document: &Value) -> (Value, Vec<Notice>) {
 }
 
 fn openai_wire(request: &Request) -> Value {
-    caig::openai_compat::request_body(request, false)
+    caig::openai_compat::request_body(request, false).unwrap()
 }
 
 fn anthropic_wire(request: &Request) -> Value {
-    caig::anthropic::request_body(request, false)
+    caig::anthropic::request_body(request, false).unwrap()
 }
 
 /// An Anthropic conversation with two tool calls and their results.
@@ -159,7 +159,7 @@ fn images_cross_in_both_directions() {
 }
 
 #[test]
-fn texts_that_caig_would_run_together_are_kept_apart() {
+fn several_texts_of_a_message_stay_apart() {
     let document = json!({"model": "m", "messages": [
         {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
         {"role": "assistant", "content": [
@@ -171,48 +171,210 @@ fn texts_that_caig_would_run_together_are_kept_apart() {
             {"type": "text", "text": "e"}, {"type": "text", "text": "f"}
         ]}]}
     ]});
-    let (openai, notices) = request(Source::Anthropic, Target::OpenAiCompat, &document);
-    let wire = openai_wire(&openai);
-    assert_eq!(wire["messages"][0]["content"], "a\n\nb");
-    assert_eq!(wire["messages"][1]["content"], "c\n\nd");
-    assert_eq!(wire["messages"][2]["content"], "e\n\nf");
-    assert_eq!(
-        notices,
-        [
-            Notice::Joined("$.messages[0].content".to_string()),
-            Notice::Joined("$.messages[1].content".to_string()),
-            Notice::Joined("$.messages[2].content[0].content".to_string()),
-        ]
-    );
+    let (request, notices) = request(Source::Anthropic, Target::OpenAiCompat, &document);
+    assert_eq!(notices, []);
+    let wire = openai_wire(&request);
+    for (message, texts) in [(0, ["a", "b"]), (1, ["c", "d"]), (2, ["e", "f"])] {
+        assert_eq!(
+            wire["messages"][message]["content"],
+            json!([{"type": "text", "text": texts[0]}, {"type": "text", "text": texts[1]}])
+        );
+    }
+}
 
-    let (anthropic, notices) = request(Source::Anthropic, Target::Anthropic, &document);
-    assert_eq!(notices, [Notice::DefaultLimit]);
-    assert_eq!(anthropic.messages[0].content.len(), 2);
+/// An Anthropic request with every setting `caig` can carry.
+fn anthropic_settings() -> Value {
+    json!({
+        "model": "m",
+        "max_tokens": 64,
+        "temperature": 1,
+        "top_p": 0.9,
+        "top_k": 40,
+        "stop_sequences": ["END"],
+        "metadata": {"user_id": "u-1"},
+        "service_tier": "auto",
+        "inference_geo": "eu",
+        "container": "c-1",
+        "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"},
+        "output_config": {"effort": "high", "format": {"type": "json_schema", "schema": {"type": "object"}}},
+        "tools": [{"name": "look", "input_schema": {"type": "object"}, "strict": true}],
+        "tool_choice": {"type": "tool", "name": "look", "disable_parallel_tool_use": true},
+        "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "look", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "no", "is_error": true}]}
+        ]
+    })
 }
 
 #[test]
-fn hints_are_dropped_and_said_so() {
-    let hint = json!({"type": "ephemeral"});
-    let (request, notices) = request(
-        Source::Anthropic,
-        Target::Anthropic,
-        &json!({
-            "model": "m",
-            "metadata": {"user_id": "u"},
-            "system": [{"type": "text", "text": "s", "cache_control": hint}],
-            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": hint}]}]
-        }),
+fn every_setting_of_an_anthropic_request_reaches_an_anthropic_provider() {
+    let document = anthropic_settings();
+    let (request, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(notices, []);
+    let wire = anthropic_wire(&request);
+    for field in [
+        "temperature",
+        "top_p",
+        "top_k",
+        "stop_sequences",
+        "metadata",
+        "service_tier",
+        "inference_geo",
+        "container",
+        "thinking",
+        "output_config",
+        "tool_choice",
+    ] {
+        assert_eq!(wire[field], document[field], "{field}");
+    }
+    assert_eq!(wire["tools"][0]["strict"], true);
+    assert_eq!(wire["messages"][1]["content"][0]["is_error"], true);
+}
+
+#[test]
+fn an_openai_request_keeps_its_settings() {
+    let document = json!({
+        "model": "m",
+        "temperature": 1.5,
+        "top_p": 0.9,
+        "stop": "END",
+        "reasoning_effort": "high",
+        "service_tier": "flex",
+        "user": "u-1",
+        "parallel_tool_calls": false,
+        "tool_choice": {"type": "function", "function": {"name": "look"}},
+        "response_format": {"type": "json_schema", "json_schema":
+            {"name": "answer", "strict": true, "schema": {"type": "object"}}},
+        "tools": [{"type": "function", "function": {"name": "look", "strict": true}}],
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let (request, notices) = request(Source::OpenAiCompat, Target::OpenAiCompat, &document);
+    assert_eq!(
+        notices,
+        [Notice::Dropped(
+            "$.response_format.json_schema.name".to_string()
+        )]
     );
+    let wire = openai_wire(&request);
+    for field in [
+        "temperature",
+        "top_p",
+        "reasoning_effort",
+        "service_tier",
+        "user",
+        "parallel_tool_calls",
+        "tool_choice",
+    ] {
+        assert_eq!(wire[field], document[field], "{field}");
+    }
+    assert_eq!(wire["stop"], json!(["END"]));
+    assert_eq!(
+        wire["response_format"]["json_schema"]["schema"],
+        json!({"type": "object"})
+    );
+    assert_eq!(wire["tools"][0]["function"]["strict"], true);
+}
+
+#[test]
+fn a_tool_choice_says_what_it_said() {
+    let chosen = |extra: Value| {
+        let mut document = json!({"model": "m", "max_tokens": 1,
+            "tools": [{"type": "function", "function": {"name": "f"}}],
+            "messages": [{"role": "user", "content": "hi"}]});
+        for (key, value) in extra.as_object().unwrap() {
+            document[key] = value.clone();
+        }
+        let (request, _) = request(Source::OpenAiCompat, Target::Anthropic, &document);
+        anthropic_wire(&request)
+            .get("tool_choice")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(chosen(json!({})), Value::Null);
+    assert_eq!(chosen(json!({"tool_choice": "auto"})), Value::Null);
+    assert_eq!(
+        chosen(json!({"tool_choice": "none"})),
+        json!({"type": "none"})
+    );
+    assert_eq!(
+        chosen(json!({"tool_choice": "required"})),
+        json!({"type": "any"})
+    );
+    assert_eq!(
+        chosen(json!({"parallel_tool_calls": false})),
+        json!({"type": "auto", "disable_parallel_tool_use": true})
+    );
+}
+
+#[test]
+fn cache_marks_are_carried_to_anthropic_and_named_for_openai() {
+    let hint = json!({"type": "ephemeral"});
+    let long = json!({"type": "ephemeral", "ttl": "1h"});
+    let document = json!({
+        "model": "m",
+        "max_tokens": 1,
+        "system": [{"type": "text", "text": "s", "cache_control": long}],
+        "tools": [{"name": "look", "input_schema": {"type": "object"}, "cache_control": hint}],
+        "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "look", "input": {}}]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": "r"},
+                {"type": "text", "text": "hi", "cache_control": hint}
+            ]}
+        ]
+    });
+
+    let (kept, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(notices, []);
+    let wire = anthropic_wire(&kept);
+    assert_eq!(wire["system"][0]["cache_control"], long);
+    assert_eq!(wire["tools"][0]["cache_control"], hint);
+    assert_eq!(wire["messages"][2]["content"][0]["cache_control"], hint);
+
+    let (left, notices) = request(Source::Anthropic, Target::OpenAiCompat, &document);
+    assert!(left.cache.is_empty());
     assert_eq!(
         notices,
         [
             Notice::CacheMark("$.system[0].cache_control".to_string()),
-            Notice::Dropped("$.metadata".to_string()),
-            Notice::CacheMark("$.messages[0].content[0].cache_control".to_string()),
-            Notice::DefaultLimit,
+            Notice::CacheMark("$.tools[0].cache_control".to_string()),
+            Notice::CacheMark("$.messages[1].content[1].cache_control".to_string()),
         ]
     );
-    assert!(request.metadata.is_empty());
+}
+
+#[test]
+fn a_mark_with_no_place_in_the_request_is_named() {
+    let hint = json!({"type": "ephemeral"});
+    let document = json!({
+        "model": "m",
+        "max_tokens": 1,
+        "cache_control": hint,
+        "tools": [{"name": "look", "input_schema": {"type": "object"},
+            "cache_control": {"type": "ephemeral", "scope": "s"}}],
+        "messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t",
+            "content": [{"type": "text", "text": "r", "cache_control": hint}]}]}]
+    });
+    let (request, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert!(request.cache.is_empty());
+    assert_eq!(
+        notices,
+        [
+            Notice::CacheMark("$.tools[0].cache_control".to_string()),
+            Notice::CacheMark("$.cache_control".to_string()),
+            Notice::CacheMark("$.messages[0].content[0].content[0].cache_control".to_string()),
+        ]
+    );
+
+    // A list of tools alone has no request to mark.
+    let (_, notices) = tools(
+        Source::Anthropic,
+        &json!({"tools": [{"name": "f", "input_schema": {}, "cache_control": hint}]}),
+    );
+    assert_eq!(
+        notices,
+        [Notice::CacheMark("$.tools[0].cache_control".to_string())]
+    );
 }
 
 #[test]
@@ -269,23 +431,19 @@ fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
     let mut cases = Vec::new();
     for (extra, message) in [
         (json!({"made_up": 1}), "unsupported: $.made_up"),
-        (json!({"top_p": 0.5}), "unsupported: $.top_p"),
         (json!({"top_k": 5}), "unsupported: $.top_k"),
-        (
-            json!({"stop_sequences": ["x"]}),
-            "unsupported: $.stop_sequences",
-        ),
-        (
-            json!({"tool_choice": {"type": "any"}}),
-            "unsupported: $.tool_choice.type",
-        ),
-        (
-            json!({"tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}),
-            "unsupported: $.tool_choice.disable_parallel_tool_use",
-        ),
         (
             json!({"thinking": {"type": "enabled", "budget_tokens": 9}}),
             "unsupported: $.thinking",
+        ),
+        (
+            json!({"inference_geo": "eu"}),
+            "unsupported: $.inference_geo",
+        ),
+        (json!({"container": "c"}), "unsupported: $.container"),
+        (
+            json!({"metadata": {"made_up": "x"}}),
+            "unsupported: $.metadata.made_up",
         ),
         (
             json!({"tools": [{"type": "web_search_1", "name": "s"}]}),
@@ -362,20 +520,17 @@ fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
         ),
         (json!({"seed": 1}), "unsupported: $.seed"),
         (
-            json!({"tool_choice": "required"}),
-            "unsupported: $.tool_choice",
+            json!({"response_format": {"type": "json_schema", "json_schema":
+                {"name": "n", "schema": {}}}}),
+            "unsupported: $.response_format.json_schema.strict",
         ),
         (
-            json!({"parallel_tool_calls": false}),
-            "unsupported: $.parallel_tool_calls",
+            json!({"tool_choice": {"type": "allowed_tools"}}),
+            "unsupported: $.tool_choice.type",
         ),
         (
             json!({"max_tokens": 1, "max_completion_tokens": 2}),
             "invalid: $.max_completion_tokens",
-        ),
-        (
-            json!({"tools": [{"type": "function", "function": {"name": "f", "strict": true}}]}),
-            "unsupported: $.tools[0].function.strict",
         ),
         (
             json!({"messages": [{"role": "user", "name": "n", "content": "hi"}]}),
@@ -458,15 +613,10 @@ fn defaults_that_clients_spell_out_say_nothing_new() {
     let (request, notices) = request(Source::OpenAiCompat, Target::OpenAiCompat, &document);
     assert_eq!(
         openai_wire(&request),
-        json!({"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": false})
+        json!({"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": false,
+            "user": "s"})
     );
-    assert_eq!(
-        notices,
-        [
-            Notice::Dropped("$.safety_identifier".to_string()),
-            Notice::Dropped("$.prompt_cache_key".to_string()),
-        ]
-    );
+    assert_eq!(notices, [Notice::Dropped("$.prompt_cache_key".to_string())]);
 }
 
 #[test]
@@ -474,7 +624,10 @@ fn a_higher_temperature_is_kept_for_an_openai_provider() {
     let document =
         json!({"model": "m", "temperature": 1.5, "messages": [{"role": "user", "content": "hi"}]});
     let (request, _) = request(Source::OpenAiCompat, Target::OpenAiCompat, &document);
-    assert_eq!(request.temperature, Some(1.5));
+    assert_eq!(
+        request.temperature.map(|number| number.to_string()),
+        Some("1.5".to_string())
+    );
 }
 
 #[test]
@@ -524,68 +677,61 @@ fn called(arguments: &str) -> String {
 }
 
 #[test]
-fn a_number_that_would_come_out_changed_is_refused_where_it_stands() {
-    use Source::{Anthropic, Mcp, OpenAiCompat};
-    let in_input = "$.messages[0].content[0].input";
-    let in_arguments = "$.messages[0].tool_calls[0].function.arguments";
-    let schema = r#"{"tools":[{"name":"f","inputSchema":{"maximum":115792089237316195423570985008687907853269984665640564039457584007913129639935}}]}"#;
-    for (from, document, place) in [
-        (
-            Anthropic,
-            call(r#"{"id":123456789012345678901234567890}"#),
-            format!("{in_input}.id"),
-        ),
-        (
-            Anthropic,
-            call(r#"{"of":[1,100000000000000000000.5]}"#),
-            format!("{in_input}.of[1]"),
-        ),
-        (
-            OpenAiCompat,
-            called(r#"{"n":-9223372036854775809}"#),
-            format!("{in_arguments}.n"),
-        ),
-        (
-            OpenAiCompat,
-            called(r#"{"d":0.12345678901234567890123}"#),
-            format!("{in_arguments}.d"),
-        ),
-        (
-            Mcp,
-            schema.to_string(),
-            "$.tools[0].inputSchema.maximum".to_string(),
-        ),
-        // `caig` holds a temperature in single precision.
-        (
-            OpenAiCompat,
-            r#"{"model":"m","temperature":0.123456789,"messages":[{"role":"user","content":"hi"}]}"#
-                .to_string(),
-            "$.temperature".to_string(),
-        ),
-    ] {
-        assert_eq!(
-            refused(from, Target::OpenAiCompat, &document),
-            format!("unsupported: {place} (a number that would come out changed)")
-        );
+fn numbers_go_through_as_written() {
+    // None of these survives a read into a 64-bit integer or float.
+    let input = r#"{"big":123456789012345678901234567890,"fine":0.12345678901234567890123,"low":-9223372036854775809,"same":1.10}"#;
+    let kept = [
+        r#""big":123456789012345678901234567890"#,
+        r#""fine":0.12345678901234567890123"#,
+        r#""low":-9223372036854775809"#,
+        r#""same":1.10"#,
+    ];
+    let (request, notices) = {
+        let translation =
+            translate(Source::Anthropic, Target::Anthropic, call(input).as_bytes()).unwrap();
+        match translation.payload {
+            Payload::Request(request) => (request, translation.notices),
+            Payload::Tools(_) => panic!("expected a request"),
+        }
+    };
+    assert_eq!(notices, []);
+    let wire = anthropic_wire(&request).to_string();
+    let openai = translate(
+        Source::OpenAiCompat,
+        Target::OpenAiCompat,
+        called(input).as_bytes(),
+    )
+    .unwrap();
+    let arguments = openai.payload.to_json().unwrap();
+    for number in kept {
+        assert!(wire.contains(number), "{number} in {wire}");
+        assert!(arguments.contains(number), "{number} in {arguments}");
     }
+
+    let temperature =
+        r#"{"model":"m","temperature":0.123456789,"messages":[{"role":"user","content":"hi"}]}"#;
+    let out = translate(
+        Source::OpenAiCompat,
+        Target::OpenAiCompat,
+        temperature.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        out.payload
+            .to_json()
+            .unwrap()
+            .contains(r#""temperature":0.123456789"#)
+    );
 }
 
 #[test]
-fn a_number_that_survives_is_carried() {
-    let input = r#"{"a":18446744073709551615,"b":-9223372036854775808,"c":1.10,"d":-0,"e":1E2,"f":0.1,"g":2.5e-3,"h":0.0e9,"i":0.30000000000000004}"#;
-    let translation =
-        translate(Source::Anthropic, Target::Anthropic, call(input).as_bytes()).unwrap();
-    let out = translation.payload.to_json().unwrap();
-    for kept in [
-        r#""a":18446744073709551615"#,
-        r#""b":-9223372036854775808"#,
-        r#""c":1.1,"#,
-        r#""e":100.0"#,
-        r#""g":0.0025"#,
-        r#""i":0.30000000000000004"#,
-    ] {
-        assert!(out.contains(kept), "{kept} in {out}");
-    }
+fn a_key_the_json_reader_keeps_for_itself_is_refused() {
+    // Read as it stands, this object would turn into a number.
+    let input = r#"{"n":{"$serde_json::private::Number":"1"}}"#;
+    assert_eq!(
+        refused(Source::Anthropic, Target::Anthropic, &call(input)),
+        "unsupported: $.messages[0].content[0].input.n (a key the JSON reader keeps for itself)"
+    );
 }
 
 #[test]
@@ -635,7 +781,7 @@ fn a_text_after_a_tool_call_is_refused_where_it_would_move() {
 }
 
 #[test]
-fn a_cache_mark_is_no_content_so_marked_blocks_are_joined_and_named() {
+fn a_cache_mark_is_no_content_so_marked_blocks_are_joined() {
     let marked = |first: Value, second: Value| {
         json!({"model": "m", "max_tokens": 1,
             "system": [
@@ -645,20 +791,34 @@ fn a_cache_mark_is_no_content_so_marked_blocks_are_joined_and_named() {
             "messages": [{"role": "user", "content": "hi"}]})
     };
     let hint = json!({"type": "ephemeral"});
+    let long = json!({"type": "ephemeral", "ttl": "1h"});
     let mark = |index: usize| Notice::CacheMark(format!("$.system[{index}].cache_control"));
     let joined = || Notice::Joined("$.system".to_string());
-    for (document, expected) in [
-        (marked(Value::Null, hint.clone()), vec![mark(1), joined()]),
-        (marked(hint.clone(), Value::Null), vec![mark(0), joined()]),
+    // The one string takes the mark of the last block: it ends where that does.
+    for (document, kept, left) in [
         (
-            marked(hint.clone(), json!({"type": "ephemeral", "ttl": "1h"})),
-            vec![mark(0), mark(1), joined()],
+            marked(Value::Null, hint.clone()),
+            Some(&hint),
+            vec![joined()],
+        ),
+        (
+            marked(hint.clone(), Value::Null),
+            None,
+            vec![mark(0), joined()],
+        ),
+        (
+            marked(hint.clone(), long.clone()),
+            Some(&long),
+            vec![mark(0), joined()],
         ),
     ] {
-        for to in [Target::OpenAiCompat, Target::Anthropic] {
-            let (request, notices) = request(Source::Anthropic, to, &document);
-            assert_eq!(request.system.as_deref(), Some("a\n\nb"));
-            assert_eq!(notices, expected);
+        let (request, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+        assert_eq!(request.system.as_deref(), Some("a\n\nb"));
+        assert_eq!(notices, left);
+        let wire = anthropic_wire(&request);
+        match kept {
+            Some(kept) => assert_eq!(&wire["system"][0]["cache_control"], kept),
+            None => assert_eq!(wire["system"], "a\n\nb"),
         }
     }
     assert_eq!(

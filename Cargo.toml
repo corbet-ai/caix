@@ -16,12 +16,13 @@ caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "423bc0f891e813
 # Profiles: the ladder of tiers of each kind of work.
 caip = { git = "https://git.corbet.ch/corbet-ai/caip.git", rev = "f1ab1d198a8189b3ff470a8849f4c0804d042485" }
 # The request and tool types a translation produces. caix sends nothing itself.
-caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "26994c083caa8d71c13cac6c47622b85bdf4af99" }
+caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "a4662466c3766b341004c5f688a03a70adef26c9" }
 # The tool registry and its `mcpServers` rendering.
 cait = { git = "https://git.corbet.ch/corbet-ai/cait.git", rev = "5c662c765d1b539e5d53a1af824147a6d1cd985e" }
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = { version = "1.0.157", features = ["raw_value"] }
+# `arbitrary_precision`: a number goes through as written, as `caig` sends it.
+serde_json = { version = "1.0.157", features = ["arbitrary_precision", "raw_value"] }
 sha2 = "0.11.3"
 
 [profile.release]
