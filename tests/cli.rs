@@ -54,7 +54,10 @@ fn standard_input_is_read_and_notices_go_to_standard_error() {
     );
 
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(output.stderr, b"caix: dropped: $.user\n");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "caix: dropped: $.user\ncaix: no token limit: caig sends 4096 to anthropic\n"
+    );
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains(r#""temperature":0.7"#), "{text}");
 }

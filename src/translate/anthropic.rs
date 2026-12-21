@@ -11,7 +11,7 @@ use caig::{ContentPart, Message, Request, Role, ToolDef};
 use serde_json::{Value, json};
 
 use super::object::{self, Object, invalid, items, printable};
-use super::{Context, Error, Target};
+use super::{Context, Error, Notice, Target};
 
 pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request, Error> {
     let model = top.name("model")?;
@@ -65,14 +65,30 @@ fn choice_left_to_the_model(top: &mut Object) -> Result<(), Error> {
 
 fn system_blocks(value: Value, path: &str, context: &mut Context) -> Result<Option<String>, Error> {
     let mut texts = Vec::new();
-    for (value, path) in items(value, path)? {
-        let mut block = Object::new(value, path)?;
+    let mut first_marking = None;
+    for (value, block_path) in items(value, path)? {
+        let mut block = Object::new(value, block_path)?;
         if block.string("type")? != "text" {
             return Err(Error::Unsupported(block.at("type")));
         }
         texts.push(block.string("text")?);
-        block.discard("cache_control", context);
+        // One string can bear one marking only.
+        let marking = block.take("cache_control");
+        if *first_marking.get_or_insert_with(|| marking.clone()) != marking {
+            return Err(Error::Unsupported(format!(
+                "{} (differs between the blocks to be joined)",
+                block.at("cache_control")
+            )));
+        }
+        if marking.is_some() {
+            context
+                .notices
+                .push(Notice::Dropped(block.at("cache_control")));
+        }
         block.finish()?;
+    }
+    if texts.len() > 1 {
+        context.notices.push(Notice::Joined(path.to_string()));
     }
     Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
 }
@@ -121,6 +137,9 @@ fn message(
         return Err(invalid(path, "at least one block"));
     }
     if holder == Holder::Assistant {
+        if context.target == Target::OpenAiCompat {
+            no_text_after_a_call(&parts, &path)?;
+        }
         let content = context.keep_apart(parts, true, &path);
         messages.push(Message {
             role: Role::Assistant,
@@ -148,6 +167,24 @@ fn message(
             role: Role::User,
             content,
         });
+    }
+    Ok(())
+}
+
+/// An OpenAI-compatible message holds its text apart from its tool calls, so
+/// a text after a call would move in front of it.
+fn no_text_after_a_call(parts: &[ContentPart], path: &str) -> Result<(), Error> {
+    let mut called = false;
+    for (index, part) in parts.iter().enumerate() {
+        match part {
+            ContentPart::ToolUse { .. } => called = true,
+            ContentPart::Text { text } if called && !text.is_empty() => {
+                return Err(Error::Unsupported(format!(
+                    "{path}[{index}] (text after a tool call)"
+                )));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

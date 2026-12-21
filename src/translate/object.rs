@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{Context, Error, Notice};
+use super::{Context, Error, Notice, strict};
 
 /// One JSON object and its place in the document.
 pub(super) struct Object {
@@ -168,7 +168,12 @@ impl Object {
         if context.target == super::Target::Anthropic && value > 1.0 {
             return Err(Error::Unsupported(self.at("temperature")));
         }
-        Ok(Some(value as f32))
+        // `caig` holds a temperature in single precision.
+        let single = value as f32;
+        if !strict::same_value(&single.to_string(), &value.to_string()) {
+            return Err(strict::changed(&self.at("temperature")));
+        }
+        Ok(Some(single))
     }
 
     /// A JSON schema for a tool's input.

@@ -13,12 +13,13 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use caig::{ContentPart, Request, ToolDef};
-use serde_json::{Value, json};
+use serde_json::json;
 
 mod anthropic;
 mod mcp;
 mod object;
 mod openai;
+mod strict;
 
 use object::Object;
 
@@ -67,9 +68,13 @@ pub enum Notice {
     /// A field with no place in the result: a caching or display hint, or a
     /// caller's label.
     Dropped(String),
-    /// Text blocks joined with a blank line, because `caig` would send them to
-    /// this provider with nothing between them.
+    /// Text blocks joined with a blank line, because `caig` holds the
+    /// instructions as one string, or would send the blocks to this provider
+    /// with nothing between them.
     Joined(String),
+    /// The request sets no token limit, so `caig` sets one of its own for
+    /// Anthropic.
+    DefaultLimit,
 }
 
 impl fmt::Display for Notice {
@@ -77,6 +82,7 @@ impl fmt::Display for Notice {
         match self {
             Notice::Dropped(path) => write!(f, "dropped: {path}"),
             Notice::Joined(path) => write!(f, "joined text blocks: {path}"),
+            Notice::DefaultLimit => f.write_str("no token limit: caig sends 4096 to anthropic"),
         }
     }
 }
@@ -164,10 +170,7 @@ impl Context {
 
 /// Translate one JSON document.
 pub fn translate(from: Source, to: Target, document: &[u8]) -> Result<Translation, Error> {
-    let value: Value = serde_json::from_slice(document).map_err(|_| Error::Invalid {
-        path: "$".to_string(),
-        expected: "a JSON document",
-    })?;
+    let value = strict::parse(document, "$", "a JSON document")?;
     let top = Object::new(value, "$".to_string())?;
     let mut context = Context {
         target: to,
@@ -184,6 +187,12 @@ pub fn translate(from: Source, to: Target, document: &[u8]) -> Result<Translatio
         Source::Anthropic => Payload::Request(Box::new(anthropic::request(top, &mut context)?)),
         Source::OpenAiCompat => Payload::Request(Box::new(openai::request(top, &mut context)?)),
     };
+    if let Payload::Request(request) = &payload
+        && request.max_tokens.is_none()
+        && to == Target::Anthropic
+    {
+        context.notices.push(Notice::DefaultLimit);
+    }
     Ok(Translation {
         payload,
         notices: context.notices,

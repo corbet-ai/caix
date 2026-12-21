@@ -63,7 +63,7 @@ fn anthropic_tool_results_reach_an_openai_provider() {
         Target::OpenAiCompat,
         &anthropic_conversation(),
     );
-    assert_eq!(notices, []);
+    assert_eq!(notices, [Notice::Joined("$.system".to_string())]);
     let wire = openai_wire(&request);
     assert_eq!(
         wire["messages"],
@@ -109,7 +109,7 @@ fn an_openai_conversation_reaches_an_anthropic_provider() {
             ]
         }),
     );
-    assert_eq!(notices, []);
+    assert_eq!(notices, [Notice::Joined("$.messages".to_string())]);
     assert!(request.stream);
     let wire = anthropic_wire(&request);
     assert_eq!(wire["system"], "one\n\ntwo");
@@ -164,8 +164,8 @@ fn texts_that_caig_would_run_together_are_kept_apart() {
         {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
         {"role": "assistant", "content": [
             {"type": "text", "text": "c"},
-            {"type": "tool_use", "id": "t1", "name": "look", "input": {}},
-            {"type": "text", "text": "d"}
+            {"type": "text", "text": "d"},
+            {"type": "tool_use", "id": "t1", "name": "look", "input": {}}
         ]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
             {"type": "text", "text": "e"}, {"type": "text", "text": "f"}
@@ -186,7 +186,7 @@ fn texts_that_caig_would_run_together_are_kept_apart() {
     );
 
     let (anthropic, notices) = request(Source::Anthropic, Target::Anthropic, &document);
-    assert_eq!(notices, []);
+    assert_eq!(notices, [Notice::DefaultLimit]);
     assert_eq!(anthropic.messages[0].content.len(), 2);
 }
 
@@ -209,6 +209,7 @@ fn hints_are_dropped_and_said_so() {
             Notice::Dropped("$.system[0].cache_control".to_string()),
             Notice::Dropped("$.metadata".to_string()),
             Notice::Dropped("$.messages[0].content[0].cache_control".to_string()),
+            Notice::DefaultLimit,
         ]
     );
     assert!(request.metadata.is_empty());
@@ -498,4 +499,203 @@ fn a_refusal_never_repeats_a_value_or_a_secret_shaped_name() {
 fn input_that_is_not_json_is_invalid() {
     let error = translate(Source::Anthropic, Target::Anthropic, b"{not json").unwrap_err();
     assert_eq!(error.to_string(), "invalid: $: expected a JSON document");
+}
+
+/// The message a document given as text is refused with.
+fn refused(from: Source, to: Target, document: &str) -> String {
+    match translate(from, to, document.as_bytes()) {
+        Ok(translation) => panic!("accepted {document}: {translation:?}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// An Anthropic request whose one tool call has `input`, written as given.
+fn call(input: &str) -> String {
+    format!(
+        r#"{{"model":"m","max_tokens":1,"messages":[{{"role":"assistant","content":[{{"type":"tool_use","id":"t","name":"f","input":{input}}}]}}]}}"#
+    )
+}
+
+/// An OpenAI request whose one tool call has `arguments`, written as given.
+fn called(arguments: &str) -> String {
+    json!({"model": "m", "max_tokens": 1, "messages": [{"role": "assistant",
+        "tool_calls": [{"id": "t", "function": {"name": "f", "arguments": arguments}}]}]})
+    .to_string()
+}
+
+#[test]
+fn a_number_that_would_come_out_changed_is_refused_where_it_stands() {
+    use Source::{Anthropic, Mcp, OpenAiCompat};
+    let in_input = "$.messages[0].content[0].input";
+    let in_arguments = "$.messages[0].tool_calls[0].function.arguments";
+    let schema = r#"{"tools":[{"name":"f","inputSchema":{"maximum":115792089237316195423570985008687907853269984665640564039457584007913129639935}}]}"#;
+    for (from, document, place) in [
+        (
+            Anthropic,
+            call(r#"{"id":123456789012345678901234567890}"#),
+            format!("{in_input}.id"),
+        ),
+        (
+            Anthropic,
+            call(r#"{"of":[1,100000000000000000000.5]}"#),
+            format!("{in_input}.of[1]"),
+        ),
+        (
+            OpenAiCompat,
+            called(r#"{"n":-9223372036854775809}"#),
+            format!("{in_arguments}.n"),
+        ),
+        (
+            OpenAiCompat,
+            called(r#"{"d":0.12345678901234567890123}"#),
+            format!("{in_arguments}.d"),
+        ),
+        (
+            Mcp,
+            schema.to_string(),
+            "$.tools[0].inputSchema.maximum".to_string(),
+        ),
+        // `caig` holds a temperature in single precision.
+        (
+            OpenAiCompat,
+            r#"{"model":"m","temperature":0.123456789,"messages":[{"role":"user","content":"hi"}]}"#
+                .to_string(),
+            "$.temperature".to_string(),
+        ),
+    ] {
+        assert_eq!(
+            refused(from, Target::OpenAiCompat, &document),
+            format!("unsupported: {place} (a number that would come out changed)")
+        );
+    }
+}
+
+#[test]
+fn a_number_that_survives_is_carried() {
+    let input = r#"{"a":18446744073709551615,"b":-9223372036854775808,"c":1.10,"d":-0,"e":1E2,"f":0.1,"g":2.5e-3,"h":0.0e9,"i":0.30000000000000004}"#;
+    let translation =
+        translate(Source::Anthropic, Target::Anthropic, call(input).as_bytes()).unwrap();
+    let out = translation.payload.to_json().unwrap();
+    for kept in [
+        r#""a":18446744073709551615"#,
+        r#""b":-9223372036854775808"#,
+        r#""c":1.1,"#,
+        r#""e":100.0"#,
+        r#""g":0.0025"#,
+        r#""i":0.30000000000000004"#,
+    ] {
+        assert!(out.contains(kept), "{kept} in {out}");
+    }
+}
+
+#[test]
+fn a_repeated_key_is_refused_at_every_depth() {
+    use Source::{Anthropic, OpenAiCompat};
+    let twice = r#"{"model":"m","messages":[{"role":"user","content":"a"}],"messages":[{"role":"user","content":"b"}]}"#;
+    let escaped = "{\"a\":1,\"\\u0061\":2}";
+    for (from, document, place) in [
+        (Anthropic, twice.to_string(), "$.messages"),
+        (
+            Anthropic,
+            call(r#"{"q":[{"a":null,"a":2}]}"#),
+            "$.messages[0].content[0].input.q[0].a",
+        ),
+        (Anthropic, call(escaped), "$.messages[0].content[0].input.a"),
+        (
+            OpenAiCompat,
+            called(r#"{"a":1,"a":2}"#),
+            "$.messages[0].tool_calls[0].function.arguments.a",
+        ),
+    ] {
+        assert_eq!(
+            refused(from, Target::Anthropic, &document),
+            format!("invalid: {place}: expected each key once")
+        );
+    }
+}
+
+#[test]
+fn a_text_after_a_tool_call_is_refused_where_it_would_move() {
+    let document = json!({"model": "m", "max_tokens": 1, "messages": [{"role": "assistant",
+    "content": [
+        {"type": "tool_use", "id": "t", "name": "f", "input": {}},
+        {"type": "text", "text": "after"}
+    ]}]});
+    let error = run(Source::Anthropic, Target::OpenAiCompat, &document).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported: $.messages[0].content[1] (text after a tool call)"
+    );
+
+    let (kept, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(notices, []);
+    let wire = anthropic_wire(&kept);
+    assert_eq!(wire["messages"][0]["content"][0]["type"], "tool_use");
+    assert_eq!(wire["messages"][0]["content"][1]["text"], "after");
+}
+
+#[test]
+fn instruction_blocks_with_different_markings_are_not_joined() {
+    let marked = |first: Value, second: Value| {
+        json!({"model": "m", "max_tokens": 1,
+            "system": [
+                {"type": "text", "text": "a", "cache_control": first},
+                {"type": "text", "text": "b", "cache_control": second}
+            ],
+            "messages": [{"role": "user", "content": "hi"}]})
+    };
+    let hint = json!({"type": "ephemeral"});
+    for document in [
+        marked(Value::Null, hint.clone()),
+        marked(hint.clone(), Value::Null),
+        marked(hint.clone(), json!({"type": "ephemeral", "ttl": "1h"})),
+    ] {
+        let error = run(Source::Anthropic, Target::Anthropic, &document).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unsupported: $.system[1].cache_control (differs between the blocks to be joined)"
+        );
+    }
+
+    let (joined, notices) = request(
+        Source::Anthropic,
+        Target::Anthropic,
+        &marked(hint.clone(), hint),
+    );
+    assert_eq!(joined.system.as_deref(), Some("a\n\nb"));
+    assert_eq!(
+        notices,
+        [
+            Notice::Dropped("$.system[0].cache_control".to_string()),
+            Notice::Dropped("$.system[1].cache_control".to_string()),
+            Notice::Joined("$.system".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn what_clients_echo_back_for_nothing_is_accepted() {
+    let document = |annotations: Value| {
+        json!({"model": "m", "max_tokens": 1, "messages": [{"role": "assistant",
+            "annotations": annotations,
+            "tool_calls": [{"id": "t", "function": {"name": "f", "arguments": ""}}]}]})
+    };
+    let (echoed, notices) = request(
+        Source::OpenAiCompat,
+        Target::Anthropic,
+        &document(json!([])),
+    );
+    assert_eq!(notices, []);
+    assert_eq!(
+        anthropic_wire(&echoed)["messages"][0]["content"][0]["input"],
+        json!({})
+    );
+
+    let error = run(
+        Source::OpenAiCompat,
+        Target::Anthropic,
+        &document(json!([{"type": "url_citation"}])),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "unsupported: $.messages[0].annotations");
 }

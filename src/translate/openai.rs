@@ -7,7 +7,7 @@ use caig::{ContentPart, Message, Request, Role, ToolDef};
 use serde_json::{Value, json};
 
 use super::object::{self, Object, invalid, items, printable};
-use super::{Context, Error};
+use super::{Context, Error, Notice, strict};
 
 pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request, Error> {
     let model = top.name("model")?;
@@ -83,6 +83,9 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
         return Err(invalid(path, "a message besides the instructions"));
     }
     top.finish()?;
+    if system.len() > 1 {
+        context.notices.push(Notice::Joined(path));
+    }
 
     Ok(Request {
         model,
@@ -203,6 +206,8 @@ fn user(message: &mut Object, context: &mut Context) -> Result<Message, Error> {
 }
 
 fn assistant(message: &mut Object, context: &mut Context) -> Result<Message, Error> {
+    // Echoed back with a reply that cites nothing.
+    message.only_default("annotations", |value| *value == json!([]))?;
     let path = message.at("content");
     let mut content = match message.take("content") {
         None => Vec::new(),
@@ -237,10 +242,17 @@ fn tool_call(mut call: Object, context: &mut Context) -> Result<ContentPart, Err
     call.finish()?;
     let name = function.name("name")?;
     let arguments = function.string("arguments")?;
-    let input: Value = serde_json::from_str(&arguments)
-        .ok()
-        .filter(Value::is_object)
-        .ok_or_else(|| invalid(function.at("arguments"), "a JSON object in a string"))?;
+    let path = function.at("arguments");
+    let expected = "a JSON object in a string";
+    // Some clients send nothing for a call without arguments.
+    let input = if arguments.is_empty() {
+        json!({})
+    } else {
+        strict::parse(arguments.as_bytes(), &path, expected)?
+    };
+    if !input.is_object() {
+        return Err(invalid(path, expected));
+    }
     function.finish()?;
     Ok(ContentPart::ToolUse { id, name, input })
 }
