@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! `border-translate`: what `caix render` hands to a harness, in the shape of
-//! `schemas/border-translate.schema.json`. These are the data types only; the
-//! `render` command is not built yet.
+//! `schemas/border-translate.schema.json`.
 
 use std::error::Error;
 use std::fmt;
@@ -38,7 +37,7 @@ pub struct BorderRender {
     /// The tool servers rendered for the harness, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Map<String, Value>>,
-    /// What the harness's protocol cannot carry.
+    /// What was left out, and limits the harness card declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_warnings: Option<Vec<String>>,
 }

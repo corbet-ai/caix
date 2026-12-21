@@ -1,0 +1,56 @@
+# A test card, not a description of any program.
+harness = "claude"
+binary = "claude"
+version = "1.0.0"
+headless = "claude -p"
+model_flag = "--model"
+list_models = "none"
+permissions_flag = "none"
+environment = []
+login = "none"
+quota_reading = "none"
+notes = "Test."
+
+[[launches]]
+id = "claude-run"
+argv = ["claude", "-p"]
+brief_via = "stdin"
+output = "text"
+
+[output]
+flag = "none"
+final_text = "none"
+input_tokens = "none"
+output_tokens = "none"
+cache_tokens = "none"
+cost = "none"
+duration = "none"
+error_kind = "none"
+
+[exit_codes]
+0 = "ok"
+
+[origin]
+binary = "unverified"
+version = "unverified"
+headless = "unverified"
+model_flag = "unverified"
+list_models = "unverified"
+permissions_flag = "unverified"
+environment = "unverified"
+login = "unverified"
+quota_reading = "unverified"
+notes = "unverified"
+
+[origin.output]
+flag = "unverified"
+final_text = "unverified"
+input_tokens = "unverified"
+output_tokens = "unverified"
+cache_tokens = "unverified"
+cost = "unverified"
+duration = "unverified"
+error_kind = "unverified"
+
+[origin.exit_codes]
+0 = "unverified"

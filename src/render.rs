@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
+//! One brief, rendered for one harness and tier.
+//!
+//! The harness card (`caih`) says how a brief reaches the harness, and `cait`
+//! renders the tool connections. The brief itself is handed on unchanged.
+//! Nothing here reads a file or the environment.
+
+use std::error::Error;
+use std::fmt;
+
+use cai_h::{BriefViaCard, HarnessCard};
+use cait::registry::{Registry, ToolKind};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::border::{BorderError, BorderRender, BriefVia};
+
+/// What is asked for. `Debug` is absent on purpose: a brief is private text.
+#[derive(Clone, Copy)]
+pub struct Order<'a> {
+    /// The harness, as its card names it.
+    pub harness: &'a str,
+    /// The tier, recorded as given.
+    pub tier: &'a str,
+    /// The source brief.
+    pub brief: &'a str,
+}
+
+/// Why a brief is not rendered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderError {
+    /// No card declares the harness.
+    UnknownHarness(String),
+    /// The card has no launch, so it does not say how a brief reaches it.
+    NoLaunch(String),
+    /// The launches of the card take the brief in different ways.
+    MixedLaunches(String),
+    /// A launch takes the brief as an argument, which a brief never is.
+    BriefAsArgument(String),
+    /// `cait` could not render the registry.
+    Tools,
+    /// The result would not have the border shape.
+    Border(BorderError),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownHarness(harness) => write!(f, "no card declares harness {harness:?}"),
+            Self::NoLaunch(harness) => write!(f, "the card of {harness:?} declares no launch"),
+            Self::MixedLaunches(harness) => write!(
+                f,
+                "the launches of {harness:?} take the brief in different ways"
+            ),
+            Self::BriefAsArgument(launch) => write!(
+                f,
+                "launch {launch:?} takes the brief as an argument, which a brief never is"
+            ),
+            Self::Tools => f.write_str("the tool registry cannot be rendered"),
+            Self::Border(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for RenderError {}
+
+/// The way every launch of `card` takes a brief.
+fn brief_via(card: &HarnessCard) -> Result<BriefVia, RenderError> {
+    let mut found = None;
+    for launch in &card.launches {
+        let via = match launch.brief_via {
+            BriefViaCard::Stdin => BriefVia::Stdin,
+            BriefViaCard::FileArg => BriefVia::FileArg,
+            BriefViaCard::Arg => return Err(RenderError::BriefAsArgument(launch.id.clone())),
+        };
+        if found.is_some_and(|other| other != via) {
+            return Err(RenderError::MixedLaunches(card.harness.clone()));
+        }
+        found = Some(via);
+    }
+    found.ok_or_else(|| RenderError::NoLaunch(card.harness.clone()))
+}
+
+/// The MCP servers of `registry` in `cait`'s rendering, noting in `warnings`
+/// every declared tool that is left out.
+fn servers(
+    registry: &Registry,
+    warnings: &mut Vec<String>,
+) -> Result<Map<String, Value>, RenderError> {
+    for tool in &registry.tools {
+        if tool.kind != ToolKind::Mcp {
+            warnings.push(format!("left out {}: not an MCP server", tool.id));
+        }
+    }
+    let mut notes = Vec::new();
+    let document = cait::cli::build_render_document(registry, Some(ToolKind::Mcp), &[], &mut notes)
+        .map_err(|_| RenderError::Tools)?;
+    warnings.extend(String::from_utf8_lossy(&notes).lines().map(str::to_owned));
+    document
+        .mcp_servers
+        .into_iter()
+        .map(|(id, server)| {
+            let server = serde_json::to_value(server).map_err(|_| RenderError::Tools)?;
+            Ok((id.to_owned(), server))
+        })
+        .collect()
+}
+
+/// Render `order` against the loaded `cards` and, when given, a tool registry.
+pub fn render(
+    order: Order<'_>,
+    cards: &[HarnessCard],
+    tools: Option<&Registry>,
+) -> Result<BorderRender, RenderError> {
+    let card = cards
+        .iter()
+        .find(|card| card.harness == order.harness)
+        .ok_or_else(|| RenderError::UnknownHarness(order.harness.to_owned()))?;
+    let brief_via = brief_via(card)?;
+    let mut warnings = Vec::new();
+    if card.review_only {
+        warnings.push(format!("harness {}: declared review-only", card.harness));
+    }
+    if card.rare {
+        warnings.push(format!("harness {}: declared rare", card.harness));
+    }
+    let mcp_servers = tools
+        .map(|registry| servers(registry, &mut warnings))
+        .transpose()?;
+    let render = BorderRender {
+        harness: card.harness.clone(),
+        tier: order.tier.to_owned(),
+        brief_via,
+        brief_sha256: Sha256::digest(order.brief.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        rendered_brief: order.brief.to_owned(),
+        mcp_servers,
+        protocol_warnings: (!warnings.is_empty()).then_some(warnings),
+    };
+    render.check().map_err(RenderError::Border)?;
+    Ok(render)
+}

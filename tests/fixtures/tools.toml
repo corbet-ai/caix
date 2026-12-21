@@ -1,0 +1,21 @@
+# One connection of each sort: rendered, left out for its transport, left out
+# for its kind.
+[[tools]]
+id = "librarian"
+kind = "mcp"
+transport = "stdio"
+command = "librarian"
+args = ["mcp"]
+env = ["LIBRARIAN_PROFILE"]
+
+[[tools]]
+id = "remote"
+kind = "mcp"
+transport = "http"
+url = "https://example.invalid/mcp"
+
+[[tools]]
+id = "shell"
+kind = "other"
+transport = "stdio"
+command = "sh"

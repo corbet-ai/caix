@@ -11,11 +11,32 @@ border** (protocols; skills and briefs rendered per harness and tier).
 
 - `caix translate` and `caix::translate`: a provider's request, or a tool list,
   turned into what the gateway `caig` takes.
+- `caix render` and `caix::render`: one brief for one harness and tier, with its
+  tool servers.
 - `caix::border`: the data types of a rendered brief, in the shape of
   `schemas/border-translate.schema.json`.
 
-`caix render`, which renders a brief for a harness and a tier, is not built yet.
 Responses and streams are not translated; `caig` reads a provider's reply.
+
+## Render
+
+    caix render --harness H --tier T --brief FILE --cards-dir DIR [--tools FILE] [--json]
+
+Without `--json` the brief is printed byte for byte, ready for the harness's
+standard input or brief file. With `--json` the whole rendering is printed:
+
+| field | where it comes from |
+|---|---|
+| `harness` | `--harness`, which a card in `--cards-dir` (`caih` harness cards) must declare |
+| `tier` | `--tier`, as given. It is **not checked**: the tier ladders of `caip` are per kind of work, and render takes no kind |
+| `brief_via` | the card's launches, which must all take the brief on `stdin` or all as `file-arg` |
+| `rendered_brief`, `brief_sha256` | the brief, unchanged, and its SHA-256 |
+| `mcp_servers` | the MCP servers of the `cait` tool registry `--tools`, as `cait render` writes them; absent without `--tools` |
+| `protocol_warnings` | each tool left out (not an MCP server, or not reached over stdio), and a card declared review-only or rare; also on standard error |
+
+caix does not reword a brief for a harness or a tier. In `mcp_servers`, `env`
+holds the names of environment variables as `cait` renders them, each mapped to
+itself: they are not values, and whoever starts the harness supplies those.
 
 ## Translate
 
@@ -63,22 +84,27 @@ Tool results always come out in a `tool` message, the only place from which
 first message of an OpenAI conversation are refused, since they would move to
 the front. When a request sets no token limit, `caig` sends 4096 to Anthropic.
 
-### Exit codes
+## Exit codes
 
 | code | meaning |
 |---|---|
-| `0` | done; notices, if any, on standard error |
-| `1` | unsupported or invalid document: `caix: unsupported: <place>` or `caix: invalid: <place>: expected <what>` |
-| `2` | usage, or the input or output could not be used |
+| `0` | done; notices and warnings, if any, on standard error |
+| `1` | unsupported or invalid: a document, a brief, a card, a tool registry or a harness |
+| `2` | usage, or an input or output that could not be used |
 
 A refusal names the place and never repeats a value.
 
-### As a library
+## As a library
 
 ```rust
+use caix::render::{Order, render};
 use caix::translate::{Source, Target, translate};
 
 let translation = translate(Source::Anthropic, Target::OpenAiCompat, document)?;
+
+let cards = cai_h::load_cards(cards_dir)?;
+let order = Order { harness: "claude", tier: "standard", brief: &brief };
+let rendering = render(order, &cards, Some(&registry))?;
 ```
 
 ## Build and checks

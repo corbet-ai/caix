@@ -11,11 +11,16 @@ publish = false
 [workspace]
 
 [dependencies]
+# Harness cards: how a brief reaches a harness.
+cai-h = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "5ebb76e1c72d57de1ed73ffca65ac9820bffe4d1" }
 # The request and tool types a translation produces. caix sends nothing itself.
 caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "26994c083caa8d71c13cac6c47622b85bdf4af99" }
+# The tool registry and its `mcpServers` rendering.
+cait = { git = "https://git.corbet.ch/corbet-ai/cait.git", rev = "5c662c765d1b539e5d53a1af824147a6d1cd985e" }
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 
 [profile.release]
 lto = true

@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
+//! `caix render`, on the test cards and registry under `fixtures/`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use caix::border::{BorderRender, BriefVia};
+use caix::render::{Order, RenderError, render};
+use serde_json::{Value, json};
+
+/// `sha256sum` of `fixtures/brief.md`.
+const BRIEF_SHA256: &str = "be17b3cc2bfba57c7021fcc7af8955899aad3c876216b92a781515ef6666666c";
+
+fn fixture(name: &str) -> String {
+    format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn scratch(name: &str, content: &[u8]) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, content).unwrap();
+    path
+}
+
+fn caix(arguments: &[(&str, &str)], flags: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_caix"));
+    command.arg("render").env_clear();
+    for (name, value) in arguments {
+        command.args([name, value]);
+    }
+    command.args(flags).output().expect("caix runs")
+}
+
+/// The arguments of a rendering that works, with `changes` in place of some.
+fn arguments<'a>(changes: &[(&'a str, &'a str)]) -> Vec<(&'a str, String)> {
+    let mut arguments = vec![
+        ("--harness", "claude".to_owned()),
+        ("--tier", "standard".to_owned()),
+        ("--brief", fixture("brief.md")),
+        ("--cards-dir", fixture("cards")),
+        ("--tools", fixture("tools.toml")),
+    ];
+    for (name, value) in changes {
+        match arguments.iter_mut().find(|(known, _)| known == name) {
+            Some(argument) => argument.1 = (*value).to_owned(),
+            None => arguments.push((name, (*value).to_owned())),
+        }
+    }
+    arguments
+}
+
+fn run(arguments: &[(&str, String)], flags: &[&str]) -> Output {
+    let arguments: Vec<_> = arguments
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    caix(&arguments, flags)
+}
+
+fn rendering(output: &Output) -> BorderRender {
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    BorderRender::from_json(std::str::from_utf8(&output.stdout).unwrap()).unwrap()
+}
+
+#[test]
+fn a_brief_is_rendered_unchanged_with_the_tool_servers_of_the_registry() {
+    let source = std::fs::read_to_string(fixture("brief.md")).unwrap();
+
+    let output = run(&arguments(&[]), &["--json"]);
+    let render = rendering(&output);
+
+    assert_eq!(render.harness, "claude");
+    assert_eq!(render.tier, "standard");
+    assert_eq!(render.brief_via, BriefVia::Stdin);
+    assert_eq!(render.brief_sha256, BRIEF_SHA256);
+    assert_eq!(render.rendered_brief, source);
+    assert_eq!(
+        Value::Object(render.mcp_servers.unwrap()),
+        json!({"librarian": {
+            "command": "librarian",
+            "args": ["mcp"],
+            "env": {"LIBRARIAN_PROFILE": "LIBRARIAN_PROFILE"},
+        }})
+    );
+    let warnings = [
+        "left out shell: not an MCP server",
+        "cait: skipped remote (transport http is not stdio)",
+    ];
+    assert_eq!(render.protocol_warnings.unwrap(), warnings);
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!("caix: {}\ncaix: {}\n", warnings[0], warnings[1])
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture("brief.md")).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn the_card_says_how_the_brief_arrives_and_no_registry_means_no_servers() {
+    let output = caix(
+        &[
+            ("--harness", "agy"),
+            ("--tier", "fast"),
+            ("--brief", &fixture("brief.md")),
+            ("--cards-dir", &fixture("cards")),
+        ],
+        &["--json"],
+    );
+    let render = rendering(&output);
+
+    assert_eq!(render.brief_via, BriefVia::FileArg);
+    assert_eq!(render.mcp_servers, None);
+    assert_eq!(render.protocol_warnings, None);
+    assert_eq!(output.stderr, b"");
+}
+
+#[test]
+fn without_json_the_brief_alone_is_printed_byte_for_byte() {
+    let output = run(&arguments(&[("--harness", "codex")]), &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, std::fs::read(fixture("brief.md")).unwrap());
+    let told = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        told.starts_with(
+            "caix: harness codex: declared review-only\ncaix: harness codex: declared rare\n"
+        ),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_card_that_does_not_say_how_a_brief_reaches_it_is_refused() {
+    let cards = cai_h::load_cards(Path::new(&fixture("cards"))).unwrap();
+    let claude = cards.iter().find(|card| card.harness == "claude").unwrap();
+    let order = Order {
+        harness: "claude",
+        tier: "standard",
+        brief: "b",
+    };
+    let refusal = |change: &dyn Fn(&mut cai_h::HarnessCard)| {
+        let mut card = claude.clone();
+        change(&mut card);
+        render(order, &[card], None).unwrap_err()
+    };
+
+    assert_eq!(
+        refusal(&|card| card.launches.clear()),
+        RenderError::NoLaunch("claude".into())
+    );
+    assert_eq!(
+        refusal(&|card| {
+            let mut other = card.launches[0].clone();
+            other.brief_via = cai_h::BriefViaCard::FileArg;
+            card.launches.push(other);
+        }),
+        RenderError::MixedLaunches("claude".into())
+    );
+    assert_eq!(
+        refusal(&|card| card.launches[0].brief_via = cai_h::BriefViaCard::Arg),
+        RenderError::BriefAsArgument("claude-run".into())
+    );
+}
+
+#[test]
+fn what_is_invalid_exits_one_without_quoting_it() {
+    // Assembled here so that no key-shaped literal stands in the source.
+    let secret = ["sk", "live", "0123456789abcdef"].join("-");
+    let registry = scratch(
+        "secret.toml",
+        format!(
+            "[[tools]]\nid = \"a\"\nkind = \"mcp\"\ntransport = \"stdio\"\ncommand = \"a\"\nargs = [\"{secret}\"]\n"
+        )
+        .as_bytes(),
+    );
+    let card = scratch(
+        "badcards/claude.toml",
+        format!("harness = {secret}\n").as_bytes(),
+    );
+    let bad_cards = card.parent().unwrap().to_str().unwrap().to_owned();
+    let empty = scratch("empty.md", b"");
+    let binary = scratch("binary.md", &[0xff, 0xfe]);
+
+    for (change, told) in [
+        (("--harness", "nobody"), "no card declares harness"),
+        (("--tier", ""), "invalid border render: tier"),
+        (("--brief", empty.to_str().unwrap()), "rendered_brief"),
+        (("--brief", binary.to_str().unwrap()), "expected UTF-8"),
+        (
+            ("--tools", registry.to_str().unwrap()),
+            "invalid tool registry: secret-shaped",
+        ),
+        (("--cards-dir", bad_cards.as_str()), "invalid cards: parse"),
+    ] {
+        let output = run(&arguments(&[change]), &["--json"]);
+
+        assert_eq!(output.status.code(), Some(1), "{change:?} {output:?}");
+        assert_eq!(output.stdout, b"", "{change:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(told), "{change:?} {error}");
+        assert!(!error.contains(&secret), "{change:?} {error}");
+    }
+}
+
+#[test]
+fn what_cannot_be_read_and_wrong_usage_exit_two() {
+    for name in ["--brief", "--cards-dir", "--tools"] {
+        let output = run(&arguments(&[(name, "/nonexistent/x")]), &[]);
+
+        assert_eq!(output.status.code(), Some(2), "{name} {output:?}");
+        assert_eq!(output.stdout, b"", "{name}");
+    }
+    let mut without_cards = arguments(&[]);
+    without_cards.retain(|(name, _)| *name != "--cards-dir");
+
+    assert_eq!(run(&without_cards, &[]).status.code(), Some(2));
+}

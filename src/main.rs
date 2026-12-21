@@ -3,11 +3,13 @@
 //! or invalid, `2` usage, or the input or output could not be used.
 
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use cait::registry::Registry;
+use caix::render::{Order, render};
 use caix::translate::{Source, Target, translate};
 
 /// Translation at the border: protocols, and briefs per harness and tier.
@@ -20,6 +22,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Render one brief for a harness and a tier.
+    Render(RenderArgs),
     /// Turn a provider's request, or a tool list, into what `caig` takes.
     Translate {
         /// The protocol of the input.
@@ -32,6 +36,28 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         input: Option<PathBuf>,
     },
+}
+
+#[derive(Args)]
+struct RenderArgs {
+    /// The harness, as its card names it.
+    #[arg(long)]
+    harness: String,
+    /// The tier, recorded as given.
+    #[arg(long)]
+    tier: String,
+    /// The brief; it is read and never written.
+    #[arg(long, value_name = "FILE")]
+    brief: PathBuf,
+    /// The directory of `caih` harness cards.
+    #[arg(long, value_name = "DIR")]
+    cards_dir: PathBuf,
+    /// The `cait` tool registry; no tool servers without it.
+    #[arg(long, value_name = "FILE")]
+    tools: Option<PathBuf>,
+    /// Print the whole rendering as JSON instead of the brief alone.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -58,12 +84,63 @@ fn read(input: Option<PathBuf>) -> io::Result<Vec<u8>> {
     }
 }
 
-fn main() -> ExitCode {
-    let Command::Translate { from, to, input } = Cli::parse().command;
-    let Ok(document) = read(input) else {
-        eprintln!("caix: cannot read the input");
-        return ExitCode::from(2);
+/// A failure: the line for standard error and the exit code.
+struct Failure(String, u8);
+
+/// Something given cannot be read or written.
+fn unusable(what: &str) -> Failure {
+    Failure(what.to_owned(), 2)
+}
+
+/// Something given is unsupported or invalid.
+fn refused(what: impl ToString) -> Failure {
+    Failure(what.to_string(), 1)
+}
+
+fn print(bytes: &[u8]) -> Result<(), Failure> {
+    let mut output = io::stdout();
+    output
+        .write_all(bytes)
+        .and_then(|()| output.flush())
+        .map_err(|_| unusable("cannot write the result"))
+}
+
+fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
+    let brief = std::fs::read(&arguments.brief).map_err(|_| unusable("cannot read the brief"))?;
+    let brief =
+        String::from_utf8(brief).map_err(|_| refused("invalid: brief: expected UTF-8 text"))?;
+    std::fs::read_dir(&arguments.cards_dir)
+        .map_err(|_| unusable("cannot read the cards directory"))?;
+    // Only the outermost message: the causes below it can quote a file.
+    let cards = cai_h::load_cards(&arguments.cards_dir)
+        .map_err(|error| refused(format_args!("invalid cards: {error}")))?;
+    let tools = arguments.tools.as_deref().map(registry).transpose()?;
+    let order = Order {
+        harness: &arguments.harness,
+        tier: &arguments.tier,
+        brief: &brief,
     };
+    let rendering = render(order, &cards, tools.as_ref()).map_err(refused)?;
+    for warning in rendering.protocol_warnings.iter().flatten() {
+        eprintln!("caix: {warning}");
+    }
+    if !arguments.json {
+        return print(rendering.rendered_brief.as_bytes());
+    }
+    let mut json =
+        serde_json::to_string(&rendering).map_err(|_| unusable("cannot write the result"))?;
+    json.push('\n');
+    print(json.as_bytes())
+}
+
+fn registry(path: &Path) -> Result<Registry, Failure> {
+    let text =
+        std::fs::read_to_string(path).map_err(|_| unusable("cannot read the tool registry"))?;
+    Registry::parse(&text).map_err(|error| refused(format_args!("invalid tool registry: {error}")))
+}
+
+fn run_translate(from: Protocol, to: Provider, input: Option<PathBuf>) -> Result<(), Failure> {
+    let document = read(input).map_err(|_| unusable("cannot read the input"))?;
     let from = match from {
         Protocol::Anthropic => Source::Anthropic,
         Protocol::OpenaiCompat => Source::OpenAiCompat,
@@ -73,23 +150,28 @@ fn main() -> ExitCode {
         Provider::Anthropic => Target::Anthropic,
         Provider::OpenaiCompat => Target::OpenAiCompat,
     };
-    let translation = match translate(from, to, &document) {
-        Ok(translation) => translation,
-        Err(error) => {
-            eprintln!("caix: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let translation = translate(from, to, &document).map_err(refused)?;
     for notice in &translation.notices {
         eprintln!("caix: {notice}");
     }
-    let Ok(json) = translation.payload.to_json() else {
-        eprintln!("caix: cannot write the result");
-        return ExitCode::from(2);
+    let mut json = translation
+        .payload
+        .to_json()
+        .map_err(|_| unusable("cannot write the result"))?;
+    json.push('\n');
+    print(json.as_bytes())
+}
+
+fn main() -> ExitCode {
+    let done = match Cli::parse().command {
+        Command::Render(arguments) => run_render(&arguments),
+        Command::Translate { from, to, input } => run_translate(from, to, input),
     };
-    if writeln!(io::stdout(), "{json}").is_err() {
-        eprintln!("caix: cannot write the result");
-        return ExitCode::from(2);
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure(message, code)) => {
+            eprintln!("caix: {message}");
+            ExitCode::from(code)
+        }
     }
-    ExitCode::SUCCESS
 }
