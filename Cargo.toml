@@ -16,7 +16,7 @@ caih = { git = "https://git.corbet.ch/corbet-ai/caih.git", rev = "10c6489c09e83e
 # Profiles: the ladder of tiers of each kind of work.
 caip = { git = "https://git.corbet.ch/corbet-ai/caip.git", rev = "f1ab1d198a8189b3ff470a8849f4c0804d042485" }
 # The request and tool types a translation produces. caix sends nothing itself.
-caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "4ddbbfb23c629c689ef82dfb032e26e0257e0e3d" }
+caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "575f8948bd1a24defd97f9009fcdfb23112d7caa" }
 # The tool registry and its `mcpServers` rendering.
 cait = { git = "https://git.corbet.ch/corbet-ai/cait.git", rev = "35969b50b9f484a2fd1854a242a152c2beab1359" }
 clap = { version = "4.6.10", features = ["derive"] }
