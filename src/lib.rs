@@ -2,3 +2,4 @@
 //! `caix`: translation at the border, letter `x` of the `cai` family.
 
 pub mod border;
+pub mod translate;

@@ -11,6 +11,8 @@ publish = false
 [workspace]
 
 [dependencies]
+# The request and tool types a translation produces. caix sends nothing itself.
+caig = { git = "https://git.corbet.ch/corbet-ai/caig.git", rev = "26994c083caa8d71c13cac6c47622b85bdf4af99" }
 clap = { version = "4.6.10", features = ["derive"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

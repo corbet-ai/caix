@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
+//! Translation, judged by what `caig` then puts on the wire.
+
+use caig::Request;
+use caix::translate::{Error, Notice, Payload, Source, Target, Translation, translate};
+use serde_json::{Value, json};
+
+fn run(from: Source, to: Target, document: &Value) -> Result<Translation, Error> {
+    translate(from, to, document.to_string().as_bytes())
+}
+
+fn request(from: Source, to: Target, document: &Value) -> (Request, Vec<Notice>) {
+    let translation = run(from, to, document).expect("a translation");
+    match translation.payload {
+        Payload::Request(request) => (*request, translation.notices),
+        Payload::Tools(_) => panic!("expected a request"),
+    }
+}
+
+fn tools(from: Source, document: &Value) -> (Value, Vec<Notice>) {
+    let translation = run(from, Target::OpenAiCompat, document).expect("a translation");
+    assert!(matches!(translation.payload, Payload::Tools(_)));
+    let json = translation.payload.to_json().unwrap();
+    (serde_json::from_str(&json).unwrap(), translation.notices)
+}
+
+fn openai_wire(request: &Request) -> Value {
+    caig::openai_compat::request_body(request, false)
+}
+
+fn anthropic_wire(request: &Request) -> Value {
+    caig::anthropic::request_body(request, false)
+}
+
+/// An Anthropic conversation with two tool calls and their results.
+fn anthropic_conversation() -> Value {
+    json!({
+        "model": "m",
+        "max_tokens": 64,
+        "system": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}],
+        "tools": [{"name": "look", "description": "Look up.", "input_schema": {"type": "object"}}],
+        "tool_choice": {"type": "auto"},
+        "messages": [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "looking"},
+                {"type": "tool_use", "id": "t1", "name": "look", "input": {"q": "a"}},
+                {"type": "tool_use", "id": "t2", "name": "look", "input": {}}
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "first"},
+                {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "second"}]},
+                {"type": "text", "text": "and now"}
+            ]}
+        ]
+    })
+}
+
+#[test]
+fn anthropic_tool_results_reach_an_openai_provider() {
+    let (request, notices) = request(
+        Source::Anthropic,
+        Target::OpenAiCompat,
+        &anthropic_conversation(),
+    );
+    assert_eq!(notices, []);
+    let wire = openai_wire(&request);
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "system", "content": "one\n\ntwo"},
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "looking", "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "look", "arguments": "{\"q\":\"a\"}"}},
+                {"id": "t2", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "t1", "content": "first"},
+            {"role": "tool", "tool_call_id": "t2", "content": "second"},
+            {"role": "user", "content": "and now"}
+        ])
+    );
+    assert_eq!(wire["tools"][0]["function"]["name"], "look");
+    assert_eq!(wire["max_tokens"], 64);
+}
+
+#[test]
+fn an_openai_conversation_reaches_an_anthropic_provider() {
+    let (request, notices) = request(
+        Source::OpenAiCompat,
+        Target::Anthropic,
+        &json!({
+            "model": "m",
+            "max_completion_tokens": 32,
+            "temperature": 0.5,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "stop": null,
+            "tools": [{"type": "function", "function": {"name": "look"}}],
+            "messages": [
+                {"role": "system", "content": "one"},
+                {"role": "developer", "content": [{"type": "text", "text": "two"}]},
+                {"role": "user", "content": "go"},
+                {"role": "assistant", "content": null, "refusal": null, "tool_calls": [
+                    {"id": "t1", "type": "function", "function": {"name": "look", "arguments": "{\"q\":1}"}},
+                    {"id": "t2", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+                ]},
+                {"role": "tool", "tool_call_id": "t1", "content": "first"},
+                {"role": "tool", "tool_call_id": "t2", "content": "second"}
+            ]
+        }),
+    );
+    assert_eq!(notices, []);
+    assert!(request.stream);
+    let wire = anthropic_wire(&request);
+    assert_eq!(wire["system"], "one\n\ntwo");
+    assert_eq!(wire["max_tokens"], 32);
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "user", "content": [{"type": "text", "text": "go"}]},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "look", "input": {"q": 1}},
+                {"type": "tool_use", "id": "t2", "name": "look", "input": {}}
+            ]},
+            // Both results in one turn, as Anthropic requires.
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "first"}]},
+                {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "second"}]}
+            ]}
+        ])
+    );
+    assert_eq!(
+        wire["tools"][0]["input_schema"],
+        json!({"type": "object", "properties": {}})
+    );
+}
+
+#[test]
+fn images_cross_in_both_directions() {
+    let anthropic = json!({"model": "m", "messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGk="}},
+        {"type": "text", "text": "what"},
+        {"type": "text", "text": "is it"}
+    ]}]});
+    let openai = json!({"model": "m", "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk=", "detail": "auto"}},
+        {"type": "text", "text": "what"},
+        {"type": "text", "text": "is it"}
+    ]}]});
+    let (from_anthropic, notices) = request(Source::Anthropic, Target::OpenAiCompat, &anthropic);
+    // Beside an image `caig` keeps the texts apart, so nothing is joined.
+    assert_eq!(notices, []);
+    let (from_openai, _) = request(Source::OpenAiCompat, Target::Anthropic, &openai);
+    assert_eq!(from_anthropic, from_openai);
+    assert_eq!(
+        openai_wire(&from_anthropic)["messages"][0]["content"][0]["image_url"]["url"],
+        "data:image/png;base64,aGk="
+    );
+}
+
+#[test]
+fn texts_that_caig_would_run_together_are_kept_apart() {
+    let document = json!({"model": "m", "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "c"},
+            {"type": "tool_use", "id": "t1", "name": "look", "input": {}},
+            {"type": "text", "text": "d"}
+        ]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "text", "text": "e"}, {"type": "text", "text": "f"}
+        ]}]}
+    ]});
+    let (openai, notices) = request(Source::Anthropic, Target::OpenAiCompat, &document);
+    let wire = openai_wire(&openai);
+    assert_eq!(wire["messages"][0]["content"], "a\n\nb");
+    assert_eq!(wire["messages"][1]["content"], "c\n\nd");
+    assert_eq!(wire["messages"][2]["content"], "e\n\nf");
+    assert_eq!(
+        notices,
+        [
+            Notice::Joined("$.messages[0].content".to_string()),
+            Notice::Joined("$.messages[1].content".to_string()),
+            Notice::Joined("$.messages[2].content[0].content".to_string()),
+        ]
+    );
+
+    let (anthropic, notices) = request(Source::Anthropic, Target::Anthropic, &document);
+    assert_eq!(notices, []);
+    assert_eq!(anthropic.messages[0].content.len(), 2);
+}
+
+#[test]
+fn hints_are_dropped_and_said_so() {
+    let hint = json!({"type": "ephemeral"});
+    let (request, notices) = request(
+        Source::Anthropic,
+        Target::Anthropic,
+        &json!({
+            "model": "m",
+            "metadata": {"user_id": "u"},
+            "system": [{"type": "text", "text": "s", "cache_control": hint}],
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": hint}]}]
+        }),
+    );
+    assert_eq!(
+        notices,
+        [
+            Notice::Dropped("$.system[0].cache_control".to_string()),
+            Notice::Dropped("$.metadata".to_string()),
+            Notice::Dropped("$.messages[0].content[0].cache_control".to_string()),
+        ]
+    );
+    assert!(request.metadata.is_empty());
+}
+
+#[test]
+fn tool_lists_of_all_three_protocols_become_one() {
+    let schema = json!({"type": "object", "properties": {"q": {"type": "string"}}});
+    let expected =
+        json!({"tools": [{"name": "look", "description": "Look up.", "input_schema": schema}]});
+
+    let (mcp, notices) = tools(
+        Source::Mcp,
+        &json!({"tools": [{"name": "look", "title": "Look", "description": "Look up.",
+            "inputSchema": schema, "annotations": {"readOnlyHint": true}}]}),
+    );
+    assert_eq!(mcp, expected);
+    assert_eq!(
+        notices,
+        [
+            Notice::Dropped("$.tools[0].title".to_string()),
+            Notice::Dropped("$.tools[0].annotations".to_string()),
+        ]
+    );
+
+    let (anthropic, _) = tools(
+        Source::Anthropic,
+        &json!({"tools": [{"name": "look", "description": "Look up.", "input_schema": schema}]}),
+    );
+    assert_eq!(anthropic, expected);
+
+    let (openai, _) = tools(
+        Source::OpenAiCompat,
+        &json!({"tools": [{"type": "function", "function":
+            {"name": "look", "description": "Look up.", "parameters": schema, "strict": false}}]}),
+    );
+    assert_eq!(openai, expected);
+}
+
+/// What must be refused: the source, the target, the document and the start of
+/// the message.
+fn refusals() -> Vec<(Source, Target, Value, &'static str)> {
+    use Source::{Anthropic, Mcp, OpenAiCompat};
+    let to_anthropic = Target::Anthropic;
+    let to_openai = Target::OpenAiCompat;
+
+    let base = |extra: Value| {
+        let mut document = json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]});
+        for (key, value) in extra.as_object().unwrap() {
+            document[key] = value.clone();
+        }
+        document
+    };
+    let turn =
+        |role: &str, block: Value| base(json!({"messages": [{"role": role, "content": [block]}]}));
+
+    let mut cases = Vec::new();
+    for (extra, message) in [
+        (json!({"made_up": 1}), "unsupported: $.made_up"),
+        (json!({"top_p": 0.5}), "unsupported: $.top_p"),
+        (json!({"top_k": 5}), "unsupported: $.top_k"),
+        (
+            json!({"stop_sequences": ["x"]}),
+            "unsupported: $.stop_sequences",
+        ),
+        (
+            json!({"tool_choice": {"type": "any"}}),
+            "unsupported: $.tool_choice.type",
+        ),
+        (
+            json!({"tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}),
+            "unsupported: $.tool_choice.disable_parallel_tool_use",
+        ),
+        (
+            json!({"thinking": {"type": "enabled", "budget_tokens": 9}}),
+            "unsupported: $.thinking",
+        ),
+        (
+            json!({"tools": [{"type": "web_search_1", "name": "s"}]}),
+            "unsupported: $.tools[0].type",
+        ),
+        (json!({"temperature": 1.5}), "invalid: $.temperature"),
+        (json!({"max_tokens": 0}), "invalid: $.max_tokens"),
+        (json!({"model": ""}), "invalid: $.model"),
+        (json!({"messages": []}), "invalid: $.messages"),
+        (
+            json!({"messages": [{"role": "system", "content": "s"}]}),
+            "unsupported: $.messages[0].role",
+        ),
+        (
+            json!({"messages": [{"role": "user", "content": []}]}),
+            "invalid: $.messages[0].content",
+        ),
+    ] {
+        cases.push((Anthropic, to_openai, base(extra), message));
+    }
+    for (role, block, message) in [
+        (
+            "user",
+            json!({"type": "document", "source": {}}),
+            "unsupported: $.messages[0].content[0].type (document)",
+        ),
+        (
+            "user",
+            json!({"type": "text", "text": "a", "made_up": 1}),
+            "unsupported: $.messages[0].content[0].made_up",
+        ),
+        (
+            "assistant",
+            json!({"type": "thinking", "thinking": "t", "signature": "s"}),
+            "unsupported: $.messages[0].content[0].type (thinking)",
+        ),
+        (
+            "user",
+            json!({"type": "image", "source": {"type": "url", "url": "https://example.org/a.png"}}),
+            "unsupported: $.messages[0].content[0].source.type",
+        ),
+        (
+            "user",
+            json!({"type": "tool_result", "tool_use_id": "t", "is_error": true}),
+            "unsupported: $.messages[0].content[0].is_error",
+        ),
+        (
+            "user",
+            json!({"type": "tool_use", "id": "t", "name": "n", "input": {}}),
+            "invalid: $.messages[0].content[0].type",
+        ),
+        (
+            "user",
+            json!({"type": "tool_result", "tool_use_id": "t", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGk="}}]}),
+            "unsupported: $.messages[0].content[0].content[0]",
+        ),
+    ] {
+        cases.push((Anthropic, to_openai, turn(role, block), message));
+    }
+    cases.push((
+        Anthropic,
+        to_openai,
+        base(json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "a"}, {"type": "tool_result", "tool_use_id": "t"}]}]})),
+        "invalid: $.messages[0].content: expected tool results before any other block",
+    ));
+
+    for (extra, message) in [
+        (json!({"n": 2}), "unsupported: $.n"),
+        (
+            json!({"response_format": {"type": "json_object"}}),
+            "unsupported: $.response_format",
+        ),
+        (json!({"seed": 1}), "unsupported: $.seed"),
+        (
+            json!({"tool_choice": "required"}),
+            "unsupported: $.tool_choice",
+        ),
+        (
+            json!({"parallel_tool_calls": false}),
+            "unsupported: $.parallel_tool_calls",
+        ),
+        (
+            json!({"max_tokens": 1, "max_completion_tokens": 2}),
+            "invalid: $.max_completion_tokens",
+        ),
+        (
+            json!({"tools": [{"type": "function", "function": {"name": "f", "strict": true}}]}),
+            "unsupported: $.tools[0].function.strict",
+        ),
+        (
+            json!({"messages": [{"role": "user", "name": "n", "content": "hi"}]}),
+            "unsupported: $.messages[0].name",
+        ),
+        (
+            json!({"messages": [{"role": "user", "content": "hi"}, {"role": "system", "content": "s"}]}),
+            "unsupported: $.messages[1].role",
+        ),
+        (
+            json!({"messages": [{"role": "system", "content": "s"}]}),
+            "invalid: $.messages",
+        ),
+        (
+            json!({"messages": [{"role": "function", "content": "x"}]}),
+            "unsupported: $.messages[0].role (function)",
+        ),
+        (
+            json!({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.org/a.png"}}]}]}),
+            "unsupported: $.messages[0].content[0].image_url.url",
+        ),
+        (
+            json!({"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {}}]}]}),
+            "unsupported: $.messages[0].content[0].type (input_audio)",
+        ),
+        (
+            json!({"messages": [{"role": "assistant", "content": null}]}),
+            "invalid: $.messages[0].content",
+        ),
+        (
+            json!({"messages": [{"role": "assistant", "tool_calls": [{"id": "t", "type": "function", "function": {"name": "f", "arguments": "not json"}}]}]}),
+            "invalid: $.messages[0].tool_calls[0].function.arguments",
+        ),
+    ] {
+        cases.push((OpenAiCompat, to_anthropic, base(extra), message));
+    }
+    cases.push((
+        OpenAiCompat,
+        to_anthropic,
+        base(json!({"temperature": 1.5})),
+        "unsupported: $.temperature",
+    ));
+    cases.push((
+        Mcp,
+        to_openai,
+        json!({"tools": [], "nextCursor": "c"}),
+        "unsupported: $.nextCursor",
+    ));
+    cases.push((
+        Mcp,
+        to_openai,
+        json!({"result": {"tools": []}}),
+        "invalid: $.tools",
+    ));
+    cases.push((Mcp, to_openai, json!([]), "invalid: $"));
+    cases
+}
+
+#[test]
+fn what_would_be_lost_is_refused() {
+    for (from, to, document, start) in refusals() {
+        match run(from, to, &document) {
+            Ok(translation) => panic!("accepted {document}: {translation:?}"),
+            Err(error) => assert!(
+                error.to_string().starts_with(start),
+                "{document}: {error} is not {start}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_higher_temperature_is_kept_for_an_openai_provider() {
+    let document =
+        json!({"model": "m", "temperature": 1.5, "messages": [{"role": "user", "content": "hi"}]});
+    let (request, _) = request(Source::OpenAiCompat, Target::OpenAiCompat, &document);
+    assert_eq!(request.temperature, Some(1.5));
+}
+
+#[test]
+fn a_refusal_never_repeats_a_value_or_a_secret_shaped_name() {
+    // Assembled here so that no key-shaped literal stands in the source.
+    let secret = ["sk", "ant", "0123456789abcdef"].join("-");
+    let messages = json!([{"role": "user", "content": "hi"}]);
+    for document in [
+        json!({"model": "m", "messages": messages, "api_key": secret}),
+        json!({"model": "m", "messages": messages, secret.clone(): 1}),
+        json!({"model": "m", "messages": [{"role": secret, "content": "hi"}]}),
+        json!({"model": "m", "messages": [{"role": "user", "content": [{"type": secret}]}]}),
+    ] {
+        for from in [Source::Anthropic, Source::OpenAiCompat] {
+            let error = run(from, Target::Anthropic, &document).expect_err("refused");
+            assert!(!error.to_string().contains("0123456789"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn input_that_is_not_json_is_invalid() {
+    let error = translate(Source::Anthropic, Target::Anthropic, b"{not json").unwrap_err();
+    assert_eq!(error.to_string(), "invalid: $: expected a JSON document");
+}
