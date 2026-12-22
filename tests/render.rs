@@ -145,7 +145,12 @@ fn cards_with(directory: &str, changed: &str, change: impl Fn(String) -> String)
         if name == changed {
             text = change(text);
         }
-        written = scratch(&format!("{directory}/{name}.toml"), text.as_bytes());
+        let file = format!("{directory}/{name}.toml");
+        let left = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&file);
+        if left.is_symlink() {
+            std::fs::remove_file(left).unwrap();
+        }
+        written = scratch(&file, text.as_bytes());
     }
     written.parent().unwrap().to_str().unwrap().to_owned()
 }
@@ -200,6 +205,61 @@ fn a_card_of_another_major_schema_is_refused_by_its_schema() {
     let told = String::from_utf8(output.stderr).unwrap();
     assert!(
         told.ends_with("claude.toml: card schema \"2.0\" is not one this version reads (1.x)\n"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_refused_card_says_why_in_words_of_its_own() {
+    let reason = "claude.toml: broken TOML, a missing field, an unknown value, \
+                  or a schema that is not \"major.minor\"\n";
+    let stdin = "brief_via = \"stdin\"";
+    for (directory, from, to) in [
+        ("why-schema", "harness =", "schema = \"quince\"\nharness ="),
+        ("why-value", stdin, "brief_via = \"quince\""),
+        ("why-toml", stdin, "brief_via = quince"),
+    ] {
+        let cards = cards_with(directory, "claude", |text| {
+            assert!(text.contains(from), "{from}");
+            text.replace(from, to)
+        });
+        let output = run(&arguments(&[("--cards-dir", &cards)]), &["--json"]);
+
+        assert_eq!(output.status.code(), Some(1), "{directory} {output:?}");
+        let told = String::from_utf8(output.stderr).unwrap();
+        assert!(told.ends_with(reason), "{directory} {told}");
+        assert!(!told.contains("quince"), "{directory} {told}");
+    }
+}
+
+#[test]
+fn a_field_name_is_told_without_its_control_characters() {
+    let cards = cards_with("escaped", "claude", |text| {
+        format!("\"odd\\n\\u001b[31m\" = 1\n{text}")
+    });
+    let output = run(&arguments(&[("--cards-dir", &cards)]), &["--json"]);
+    let told = String::from_utf8(output.stderr.clone()).unwrap();
+    rendering(&output);
+
+    assert!(!told.contains('\u{1b}'), "{told:?}");
+    assert!(
+        told.contains("card field odd\\n\\u{1b}[31m is unknown here"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_card_link_that_leads_nowhere_is_not_no_card() {
+    let cards = cards_with("dangling", "", |text| text);
+    let claude = Path::new(&cards).join("claude.toml");
+    std::fs::remove_file(&claude).unwrap();
+    std::os::unix::fs::symlink("nowhere", &claude).unwrap();
+    let output = run(&arguments(&[("--cards-dir", &cards)]), &["--json"]);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let told = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        told.starts_with("caix: invalid cards: cannot read "),
         "{told}"
     );
 }

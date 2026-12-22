@@ -120,23 +120,31 @@ fn card(dir: &Path, harness: &str) -> Result<(Option<HarnessCard>, Vec<String>),
         Ok((card, added)) => return Ok((Some(card), added)),
         Err(error) => error,
     };
-    let absent = error.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound)
-    });
+    // A link that leads nowhere is a card that cannot be read, not no card.
+    let absent = dir
+        .join(format!("{harness}.toml"))
+        .symlink_metadata()
+        .is_err_and(|cause| cause.kind() == io::ErrorKind::NotFound);
     if absent {
         return Ok((None, Vec::new()));
     }
-    // The outermost message alone, since a cause below it can quote the file.
-    // The one cause told is a schema of another major version, which quotes
-    // nothing but two numbers.
-    let schema = error
-        .chain()
-        .map(ToString::to_string)
-        .find(|cause| cause.starts_with("card schema ") && cause.ends_with("(1.x)"))
-        .map_or_else(String::new, |cause| format!(": {cause}"));
-    Err(refused(format_args!("invalid cards: {error}{schema}")))
+    // A cause below the outermost message can quote the file, so only a schema
+    // of another major version is told as it is, which quotes nothing but two
+    // numbers; for every other card that cannot be parsed a fixed reason stands.
+    let reason = match error.chain().nth(1) {
+        Some(cause) if !cause.is::<io::Error>() => {
+            let cause = cause.to_string();
+            if cause.starts_with("card schema ") && cause.ends_with("(1.x)") {
+                format!(": {cause}")
+            } else {
+                ": broken TOML, a missing field, an unknown value, or a schema \
+                 that is not \"major.minor\""
+                    .to_owned()
+            }
+        }
+        _ => String::new(),
+    };
+    Err(refused(format_args!("invalid cards: {error}{reason}")))
 }
 
 fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
@@ -162,6 +170,8 @@ fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
     if !added.is_empty() {
         let harness = &arguments.harness;
         let notices = added.iter().map(|field| {
+            // A quoted TOML key can hold line breaks and terminal escapes.
+            let field = field.escape_debug();
             format!("harness {harness}: card field {field} is unknown here and passed over")
         });
         rendering
