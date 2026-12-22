@@ -233,6 +233,32 @@ fn a_refused_card_says_why_in_words_of_its_own() {
 }
 
 #[test]
+fn a_profile_that_cannot_be_parsed_says_why_without_quoting_it() {
+    let [order, ..] = ["order.toml", "kinds/act.toml", "kinds/planning.toml"].map(|name| {
+        let mut text = std::fs::read_to_string(fixture(&format!("profiles/{name}"))).unwrap();
+        if name == "kinds/act.toml" {
+            text = format!("quince = \"medlar\"\n{text}");
+        }
+        scratch(&format!("why-profile/{name}"), text.as_bytes())
+    });
+    let profiles = order.parent().unwrap().to_str().unwrap();
+    let output = run(&arguments(&[("--profiles-dir", profiles)]), &["--json"]);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let told = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        told.ends_with(
+            "act.toml: broken TOML, a missing field, or a field or value that is not known here\n"
+        ),
+        "{told}"
+    );
+    assert!(
+        !told.contains("quince") && !told.contains("medlar"),
+        "{told}"
+    );
+}
+
+#[test]
 fn a_field_name_is_told_without_its_control_characters() {
     let cards = cards_with("escaped", "claude", |text| {
         format!("\"odd\\n\\u001b[31m\" = 1\n{text}")

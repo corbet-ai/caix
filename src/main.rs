@@ -156,8 +156,16 @@ fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
     let (card, added) = card(&arguments.cards_dir, &arguments.harness)?;
     std::fs::read_dir(&arguments.profiles_dir)
         .map_err(|_| unusable("cannot read the profiles directory"))?;
-    let profiles = caip::load_profiles(&arguments.profiles_dir)
-        .map_err(|error| refused(format_args!("invalid profiles: {error}")))?;
+    let profiles = caip::load_profiles(&arguments.profiles_dir).map_err(|error| {
+        // As for a card, a cause can quote the file: a fixed reason stands for it.
+        let reason = match error.chain().nth(1) {
+            Some(cause) if !cause.is::<io::Error>() => {
+                ": broken TOML, a missing field, or a field or value that is not known here"
+            }
+            _ => "",
+        };
+        refused(format_args!("invalid profiles: {error}{reason}"))
+    })?;
     let tools = arguments.tools.as_deref().map(registry).transpose()?;
     let order = Order {
         harness: &arguments.harness,
