@@ -56,7 +56,9 @@ impl Payload {
     /// The JSON document: a `caig` request, or `{"tools":[...]}`.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         match self {
-            Payload::Request(request) => serde_json::to_string(request),
+            Payload::Request(request) => {
+                serde_json::to_value(request).and_then(|value| serde_json::to_string(&value))
+            }
             Payload::Tools(tools) => serde_json::to_string(&json!({ "tools": tools })),
         }
     }

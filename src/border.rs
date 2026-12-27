@@ -103,6 +103,21 @@ impl BorderRender {
         if self.rendered_brief.is_empty() {
             return Err(BorderError("rendered_brief"));
         }
+        let is_env_name = |name: &str| {
+            let mut bytes = name.bytes();
+            bytes.next().is_some_and(|byte| byte.is_ascii_uppercase())
+                && bytes
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        };
+        if self
+            .requires_env
+            .iter()
+            .flat_map(BTreeMap::values)
+            .flatten()
+            .any(|name| !is_env_name(name))
+        {
+            return Err(BorderError("requires_env"));
+        }
         Ok(())
     }
 }

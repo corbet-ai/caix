@@ -980,3 +980,83 @@ fn what_clients_echo_back_for_nothing_is_accepted() {
     .unwrap_err();
     assert_eq!(error.to_string(), "unsupported: $.messages[0].annotations");
 }
+
+#[test]
+fn translated_request_json_has_sorted_keys() {
+    let document = json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        "tools": [{"name": "t", "description": "d", "input_schema": {"type": "object"}}]
+    });
+    let translation = run(Source::Anthropic, Target::Anthropic, &document).expect("translate");
+    let json = translation.payload.to_json().expect("to_json");
+    let messages_pos = json.find("\"messages\"").unwrap();
+    let model_pos = json.find("\"model\"").unwrap();
+    assert!(messages_pos < model_pos, "{json}");
+    let content_pos = json.find("\"content\"").unwrap();
+    let role_pos = json.find("\"role\"").unwrap();
+    assert!(content_pos < role_pos, "{json}");
+    let text_pos = json.find("\"text\"").unwrap();
+    let type_pos = json.find("\"type\"").unwrap();
+    assert!(text_pos < type_pos, "{json}");
+    let desc_pos = json.find("\"description\"").unwrap();
+    let schema_pos = json.find("\"input_schema\"").unwrap();
+    let name_pos = json.find("\"name\"").unwrap();
+    assert!(desc_pos < schema_pos && schema_pos < name_pos, "{json}");
+}
+
+#[test]
+fn tool_list_with_null_sibling_fields_is_translated() {
+    let anthropic =
+        json!({"tools": [{"name": "t", "input_schema": {"type": "object"}}], "model": null});
+    let (out, _) = tools(Source::Anthropic, &anthropic);
+    assert_eq!(out["tools"][0]["name"], "t");
+
+    let openai = json!({"tools": [{"type": "function", "function": {"name": "t"}}], "model": null});
+    let (out, _) = tools(Source::OpenAiCompat, &openai);
+    assert_eq!(out["tools"][0]["name"], "t");
+}
+
+#[test]
+fn null_sibling_fields_in_default_objects_count_as_absent() {
+    let thinking_doc = json!({
+        "model": "m",
+        "max_tokens": 1,
+        "thinking": {"type": "disabled", "display": null},
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let (req, notices) = request(Source::Anthropic, Target::OpenAiCompat, &thinking_doc);
+    assert!(req.thinking.is_none());
+    assert_eq!(notices, [Notice::ThinkingNotOff("$.thinking".to_string())]);
+
+    let doc_citations = json!({
+        "model": "m",
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": [{
+            "type": "document",
+            "citations": {"enabled": false, "extra": null},
+            "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}
+        }]}]
+    });
+    run(Source::Anthropic, Target::Anthropic, &doc_citations).expect("document citations");
+
+    let caller_doc = json!({
+        "model": "m",
+        "max_tokens": 1,
+        "messages": [{"role": "assistant", "content": [{
+            "type": "tool_use",
+            "id": "t",
+            "name": "f",
+            "input": {},
+            "caller": {"type": "direct", "tool_id": null}
+        }]}]
+    });
+    run(Source::Anthropic, Target::Anthropic, &caller_doc).expect("caller");
+
+    let logit_bias_doc = json!({
+        "model": "m",
+        "logit_bias": {"1": null},
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    run(Source::OpenAiCompat, Target::OpenAiCompat, &logit_bias_doc).expect("logit_bias");
+}

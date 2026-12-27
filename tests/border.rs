@@ -97,3 +97,19 @@ fn debug_does_not_print_the_brief() {
     let shown = format!("{:?}", valid());
     assert!(!shown.contains("Carry out"), "{shown}");
 }
+
+#[test]
+fn invalid_requires_env_names_are_refused() {
+    for bad in ["", "bad-var", "123", "lower", "_LEAD", "A B"] {
+        let mut document: Value = serde_json::from_str(VALID).unwrap();
+        document["requires_env"] = json!({"srv": [bad]});
+        assert_eq!(
+            BorderRender::from_json(&document.to_string()),
+            Err(BorderError("requires_env")),
+            "name: {bad:?}"
+        );
+    }
+    let mut document: Value = serde_json::from_str(VALID).unwrap();
+    document["requires_env"] = json!({"srv": ["VALID_1", "A"]});
+    BorderRender::from_json(&document.to_string()).expect("valid env names");
+}

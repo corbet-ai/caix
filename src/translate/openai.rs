@@ -31,7 +31,11 @@ pub(super) fn request(mut top: Object, context: &mut Context) -> Result<Request,
     // Defaults that clients spell out.
     top.only_default("presence_penalty", |value| value.as_f64() == Some(0.0))?;
     top.only_default("frequency_penalty", |value| value.as_f64() == Some(0.0))?;
-    top.only_default("logit_bias", |value| *value == json!({}))?;
+    top.only_default("logit_bias", |value| {
+        value
+            .as_object()
+            .is_some_and(|fields| fields.values().all(Value::is_null))
+    })?;
     top.only_default("logprobs", |value| *value == json!(false))?;
     // Clients spell out 1, which says nothing and which some providers refuse
     // beside a temperature.

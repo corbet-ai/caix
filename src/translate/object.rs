@@ -92,7 +92,11 @@ impl Object {
     }
 
     pub(super) fn holds_only(&self, field: &str) -> bool {
-        self.fields.len() == 1 && self.holds(field)
+        self.holds(field)
+            && self
+                .fields
+                .iter()
+                .all(|(key, value)| key == field || value.is_null())
     }
 
     /// Whether `field` is the string `text`, leaving it in place.

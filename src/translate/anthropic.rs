@@ -115,20 +115,27 @@ fn tool_choice(top: &mut Object, offered: bool) -> Result<Option<ToolChoice>, Er
     Ok(choice_made)
 }
 
+fn is_object_with(value: &Value, key: &str, expected: Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.get(key) == Some(&expected) && fields.iter().all(|(k, v)| k == key || v.is_null())
+    })
+}
+
 fn thinking(top: &mut Object, context: &mut Context) -> Result<Option<Thinking>, Error> {
     let Some(value) = top.take("thinking") else {
         return Ok(None);
     };
+    let mut setting = Object::new(value, top.at("thinking"))?;
     if context.target == Target::OpenAiCompat {
-        if value != json!({ "type": "disabled" }) {
+        if setting.string("type")? != "disabled" {
             return Err(Error::Unsupported(top.at("thinking")));
         }
+        setting.finish()?;
         context
             .notices
             .push(Notice::ThinkingNotOff(top.at("thinking")));
         return Ok(None);
     }
-    let mut setting = Object::new(value, top.at("thinking"))?;
     let thinking = match setting.string("type")?.as_str() {
         "enabled" => Thinking::Enabled {
             budget_tokens: setting
@@ -388,7 +395,9 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Mar
             part
         }
         "document" => {
-            block.only_default("citations", |value| *value == json!({ "enabled": false }))?;
+            block.only_default("citations", |value| {
+                is_object_with(value, "enabled", json!(false))
+            })?;
             let title = block.optional_string("title")?;
             let mut source = block.object("source")?;
             let part = match source.string("type")?.as_str() {
@@ -414,7 +423,9 @@ fn block(mut block: Object, holder: Holder, context: &mut Context) -> Result<Mar
             data: block.name("data")?,
         },
         "tool_use" => {
-            block.only_default("caller", |value| *value == json!({ "type": "direct" }))?;
+            block.only_default("caller", |value| {
+                is_object_with(value, "type", json!("direct"))
+            })?;
             let id = block.name("id")?;
             let name = block.name("name")?;
             let input = block.required("input", "an object")?;

@@ -200,8 +200,9 @@ fn run_render(arguments: &RenderArgs) -> Result<(), Failure> {
 }
 
 fn registry(path: &Path) -> Result<Registry, Failure> {
-    let text =
-        std::fs::read_to_string(path).map_err(|_| unusable("cannot read the tool registry"))?;
+    let bytes = std::fs::read(path).map_err(|_| unusable("cannot read the tool registry"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| refused("invalid tool registry: expected UTF-8 text"))?;
     Registry::parse(&text).map_err(|error| refused(format_args!("invalid tool registry: {error}")))
 }
 

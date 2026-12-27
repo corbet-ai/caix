@@ -421,3 +421,16 @@ fn what_cannot_be_read_and_wrong_usage_exit_two() {
 
     assert_eq!(run(&without_cards, &[]).status.code(), Some(2));
 }
+
+#[test]
+fn non_utf8_tool_registry_exits_one() {
+    let binary = scratch("binary-tools.toml", &[0xff, 0xfe]);
+    let output = run(
+        &arguments(&[("--tools", binary.to_str().unwrap())]),
+        &["--json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("invalid tool registry"), "{stderr}");
+}
