@@ -465,12 +465,15 @@ fn a_mark_with_no_place_in_the_request_is_named() {
     );
 
     // A list of tools alone has no request to mark.
-    let (_, notices) = tools(
+    let translation = run(
         Source::Anthropic,
+        Target::Anthropic,
         &json!({"tools": [{"name": "f", "input_schema": {}, "cache_control": hint}]}),
-    );
+    )
+    .unwrap();
+    assert!(matches!(translation.payload, Payload::Tools(_)));
     assert_eq!(
-        notices,
+        translation.notices,
         [Notice::CacheMark("$.tools[0].cache_control".to_string())]
     );
 }

@@ -5,7 +5,7 @@
 <!-- ccid:security:end -->
 
 `caix` is letter `x` of the `cai` family in `corbet-ai`: **translation at the
-border** (protocols; skills and briefs rendered per harness and tier).
+border** (protocols; briefs rendered per harness and tier).
 
 ## What is here
 
@@ -81,11 +81,10 @@ refused. A `null` counts as absent.
 | notice `dropped` | a cache mark that is not carried, `prompt_cache_key`, OpenAI `metadata`, `user` where `safety_identifier` names someone else, an output schema's `name`, a streamed call's `index`, disabled `thinking` towards `openai-compat` (it cannot be told, and a reasoning model there may think); MCP `title`, `annotations`, `outputSchema`, `_meta`, `icons`, `execution` |
 | notice `joined text blocks` | several instruction blocks or messages (`system` and `developer` alike), put into one string with a blank line (`\n\n`) between them |
 | accepted, saying nothing new | `tool_choice` auto, `parallel_tool_calls` true, `n` 1, `store` false, empty `stop`, `strict` false, `is_error` false, `stream_options.include_usage`; from OpenAI also `top_p` 1, zero penalties, empty `logit_bias`, `logprobs` false, `response_format` text, empty `annotations`, empty call `arguments` (read as `{}`) |
-| refused | everything else, among it documents given as text or by file id, a document's `context` or citations, audio, addresses that are not `http(s)` or hold login details, server tools, a response format other than a strict JSON schema, an MCP list with a `nextCursor` |
+| refused | everything else, among it documents given as text or by file id, a document's `context` or enabled citations, audio, addresses that are not `http(s)` or hold login details, server tools, a response format other than `text` or a strict JSON schema, an MCP list with a `nextCursor` |
 
 A cache mark says what a provider may keep, not what the model reads, so it never
-causes a refusal. For `anthropic`, the mark of a tool, of a block of a message and
-of the last instruction block is carried. Any other mark, such as one inside a
+causes a refusal. For an `anthropic` request, an `ephemeral` mark on a tool, a non-thinking message block, or the last non-empty instruction block is carried. Any other mark, such as one inside a
 tool result or the request-wide one, and every mark for `openai-compat`, is named
 as dropped: the request may cost more.
 
@@ -104,7 +103,7 @@ has no place for something:
 
 | Target | What caix does |
 |---|---|
-| `openai-compat` | refuses `top_k`, thinking and thinking blocks, a document by address, a document inside a tool result, `inference_geo`, `container`, a failed tool result, an image inside a tool result, and a text after a tool call in an assistant turn (it would move in front of the call) |
+| `openai-compat` | refuses `top_k`, non-disabled `thinking` and thinking blocks, a document by address, a document inside a tool result, `inference_geo`, `container`, a failed tool result, an image inside a tool result, and a text after a tool call in an assistant turn (it would move in front of the call) |
 | `anthropic` | refuses a temperature above 1; says when a request sets no token limit, for which `caig` sends 4096 |
 
 Tool results always come out in a `tool` message, the only place from which

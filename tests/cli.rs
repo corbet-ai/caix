@@ -26,8 +26,13 @@ const TO_OPENAI: [&str; 5] = ["translate", "--from", "anthropic", "--to", "opena
 
 #[test]
 fn a_request_in_a_file_becomes_a_caig_request() {
+    let input = json!({
+        "model": "m",
+        "stop_sequences": ["END"],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    });
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hi.json");
-    std::fs::write(&path, HI).unwrap();
+    std::fs::write(&path, input.to_string()).unwrap();
     let mut arguments = TO_OPENAI.to_vec();
     arguments.extend(["--input", path.to_str().unwrap()]);
 
@@ -36,11 +41,42 @@ fn a_request_in_a_file_becomes_a_caig_request() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let request: caig::Request = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(request.model, "m");
+    assert_eq!(request.stop_sequences, vec!["END"]);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        serde_json::from_str::<Value>(HI).unwrap()
+        input
     );
     assert_eq!(output.stderr, b"");
+}
+
+#[test]
+fn an_mcp_tool_list_becomes_caig_tools() {
+    let schema = json!({"type": "object", "properties": {"q": {"type": "string"}}});
+    let input = json!({
+        "tools": [{
+            "name": "look",
+            "description": "Look up.",
+            "inputSchema": schema
+        }]
+    });
+
+    let output = caix(
+        &["translate", "--from", "mcp", "--to", "openai-compat"],
+        &input.to_string(),
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stderr, b"");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "tools": [{
+                "name": "look",
+                "description": "Look up.",
+                "input_schema": schema
+            }]
+        })
+    );
 }
 
 #[test]
